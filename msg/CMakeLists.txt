@@ -153,6 +153,8 @@ set(msg_files
 	NfsUp.msg
 	NormalizedUnsignedSetpoint.msg
 	ObstacleDistance.msg
+	OdriveEncoder.msg
+	OdriveHeartbeat.msg
 	OffboardControlMode.msg
 	OnboardComputerStatus.msg
 	OpenDroneIdArmStatus.msg

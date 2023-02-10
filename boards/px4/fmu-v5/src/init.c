@@ -95,6 +95,9 @@ extern void led_on(int led);
 extern void led_off(int led);
 __END_DECLS
 
+#ifdef CONFIG_CAN
+extern int can_devinit(void);
+#endif
 
 /************************************************************************************
  * Name: board_peripheral_reset
@@ -232,6 +235,9 @@ __EXPORT int board_app_initialize(uintptr_t arg)
 	/* Need hrt running before using the ADC */
 
 	px4_platform_init();
+#ifdef CONFIG_CAN
+	can_devinit();
+#endif
 
 	if (OK == board_determine_hw_info()) {
 		syslog(LOG_INFO, "[boot] Rev 0x%1x : Ver 0x%1x %s\n", board_get_hw_revision(), board_get_hw_version(),
@@ -244,7 +250,6 @@ __EXPORT int board_app_initialize(uintptr_t arg)
 	/* configure SPI interfaces (after we determined the HW version) */
 
 	stm32_spiinitialize();
-
 
 	/* Does this board have CAN 2 or CAN 3 if not decouple the RX
 	 * from IP block Leave TX connected
