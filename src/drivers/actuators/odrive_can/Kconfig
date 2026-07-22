@@ -1,0 +1,7 @@
+menuconfig DRIVERS_ACTUATORS_ODRIVE_CAN
+	bool "ODrive legacy CANSimple"
+	default n
+	depends on PLATFORM_NUTTX
+	---help---
+		Enable the safe actuator output driver for ODrive v3.6 hardware
+		running legacy firmware 0.5.6 CANSimple.

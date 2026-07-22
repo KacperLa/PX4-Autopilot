@@ -1,0 +1,139 @@
+module_name: ODrive CAN Driver
+
+actuator_output:
+  output_groups:
+    - param_prefix: ODRV
+      channel_label: 'Wheel'
+      standard_params:
+        disarmed: { min: 1000, max: 1000, default: 1000 }
+        min: { min: 0, max: 1000, default: 0 }
+        max: { min: 1000, max: 2000, default: 2000 }
+        failsafe: { min: 1000, max: 1000, default: 1000 }
+      num_channels: 2
+
+parameters:
+  - group: ODrive CAN Driver
+    definitions:
+      ODRV_ENABLE:
+        description:
+          short: Enable the ODrive CAN driver
+          long: Enables automatic startup for rover airframes. Requires the dedicated raw-CAN board build.
+        type: boolean
+        default: 0
+        reboot_required: true
+
+      ODRV_NODE_R:
+        description:
+          short: Right ODrive CAN node ID
+        type: int32
+        default: 0
+        min: 0
+        max: 63
+        reboot_required: true
+
+      ODRV_NODE_L:
+        description:
+          short: Left ODrive CAN node ID
+        type: int32
+        default: 1
+        min: 0
+        max: 63
+        reboot_required: true
+
+      ODRV_CTRL_MODE:
+        description:
+          short: ODrive control mode
+          long: Velocity is recommended for rover wheels. Torque is opt-in and requires an independently safe torque cap.
+        type: enum
+        default: 2
+        values:
+          1: Torque
+          2: Velocity
+        reboot_required: true
+
+      ODRV_MAX_VEL:
+        description:
+          short: Maximum wheel velocity command
+          long: Physical command at full PX4 output. Zero prevents arming the ODrive axes.
+        type: float
+        default: 0.0
+        min: 0.0
+        max: 100.0
+        unit: ''
+        decimal: 2
+
+      ODRV_MAX_TRQ:
+        description:
+          short: Maximum wheel torque command
+          long: Physical command at full PX4 output. Zero prevents torque-mode arming.
+        type: float
+        default: 0.0
+        min: 0.0
+        max: 100.0
+        unit: Nm
+        decimal: 2
+
+      ODRV_SLEW_VEL:
+        description:
+          short: Velocity command slew limit
+          long: Maximum velocity-command change per second. Zero prevents velocity-mode arming.
+        type: float
+        default: 0.0
+        min: 0.0
+        max: 1000.0
+        unit: ''
+        decimal: 2
+
+      ODRV_SLEW_TRQ:
+        description:
+          short: Torque command slew limit
+          long: Maximum torque-command change per second. Zero prevents torque-mode arming.
+        type: float
+        default: 0.0
+        min: 0.0
+        max: 1000.0
+        unit: ''
+        decimal: 2
+
+      ODRV_CMD_TMO:
+        description:
+          short: PX4 actuator command timeout
+          long: Missing fresh actuator commands longer than this latch both axes to IDLE.
+        type: int32
+        default: 100
+        min: 40
+        max: 1000
+        unit: ms
+
+      ODRV_HB_TMO:
+        description:
+          short: ODrive heartbeat timeout
+          long: Each axis must publish a clean heartbeat more frequently than this timeout.
+        type: int32
+        default: 300
+        min: 50
+        max: 2000
+        unit: ms
+
+      ODRV_FB_TMO:
+        description:
+          short: Encoder feedback timeout
+          long: Each axis must publish finite encoder estimates more frequently than this timeout.
+        type: int32
+        default: 200
+        min: 20
+        max: 2000
+        unit: ms
+
+      ODRV_WDOG_MS:
+        description:
+          short: Configured ODrive watchdog timeout
+          long: |
+            Safety acknowledgement of the watchdog timeout already configured and saved on both ODrive axes.
+            Legacy CANSimple cannot read or set this value. Zero prevents motor activation. This value must be
+            greater than ODRV_CMD_TMO and should normally be 200 to 500 ms.
+        type: int32
+        default: 0
+        min: 0
+        max: 5000
+        unit: ms

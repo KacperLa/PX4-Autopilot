@@ -8,3 +8,8 @@ if param compare HIWONDER_EMM_EN 1
 then
 	hiwonder_emm start
 fi
+
+if param compare ODRV_ENABLE 1
+then
+	odrive_can start
+fi
