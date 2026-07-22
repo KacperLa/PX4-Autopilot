@@ -1,0 +1,640 @@
+/****************************************************************************
+ *
+ *   Copyright (c) 2026 PX4 Development Team. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in
+ *    the documentation and/or other materials provided with the
+ *    distribution.
+ * 3. Neither the name PX4 nor the names of its contributors may be
+ *    used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+ * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ * COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+ * OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+ * AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ ****************************************************************************/
+
+#include "ODriveCAN.hpp"
+
+#include <cerrno>
+#include <cmath>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <nuttx/can/can.h>
+#include <px4_platform_common/log.h>
+
+using namespace time_literals;
+
+extern "C" int can_devinit(void);
+
+ModuleBase::Descriptor ODriveCAN::desc{task_spawn, custom_command, print_usage};
+
+ODriveCAN::ODriveCAN() :
+	OutputModuleInterface(MODULE_NAME, px4::wq_configurations::hp_default)
+{
+	_mixing_output.setMaxTopicUpdateRate(CommandPeriodUs);
+}
+
+ODriveCAN::~ODriveCAN()
+{
+	_mixing_output.unregister();
+	send_zero_and_idle();
+	close_can();
+}
+
+int ODriveCAN::init()
+{
+	updateParams();
+	ScheduleOnInterval(CommandPeriodUs);
+	return PX4_OK;
+}
+
+bool ODriveCAN::open_can()
+{
+	if (can_devinit() != PX4_OK && errno != EEXIST) {
+		PX4_ERR("CAN device initialization failed (%d)", errno);
+		return false;
+	}
+
+	_fd = ::open("/dev/can0", O_RDONLY | O_NONBLOCK);
+
+	if (_fd < 0) {
+		PX4_ERR("opening /dev/can0 for RX failed (%d)", errno);
+		return false;
+	}
+
+	_tx_fd = ::open("/dev/can0", O_WRONLY | O_NONBLOCK);
+
+	if (_tx_fd < 0) {
+		PX4_ERR("opening /dev/can0 for TX failed (%d)", errno);
+		::close(_fd);
+		_fd = -1;
+		return false;
+	}
+
+	struct canioc_bittiming_s timing{};
+
+	if (::ioctl(_fd, CANIOC_GET_BITTIMING, reinterpret_cast<unsigned long>(&timing)) == PX4_OK) {
+		_can_baud = timing.bt_baud;
+	}
+
+	return true;
+}
+
+void ODriveCAN::close_can()
+{
+	if (_fd >= 0) {
+		::close(_fd);
+		_fd = -1;
+	}
+
+	if (_tx_fd >= 0) {
+		::close(_tx_fd);
+		_tx_fd = -1;
+	}
+}
+
+uint8_t ODriveCAN::configured_node(unsigned axis) const
+{
+	return static_cast<uint8_t>(axis == 0 ? _param_node_right.get() : _param_node_left.get());
+}
+
+void ODriveCAN::receive_frames()
+{
+	if (_fd < 0) {
+		return;
+	}
+
+	while (true) {
+		can_msg_s message{};
+		const ssize_t count = ::read(_fd, &message, sizeof(message));
+
+		if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			break;
+		}
+
+		if (count < static_cast<ssize_t>(CAN_MSGLEN(0)) || count > static_cast<ssize_t>(sizeof(message))) {
+			break;
+		}
+
+		if (message.cm_hdr.ch_rtr || message.cm_hdr.ch_id > 0x7ff || message.cm_hdr.ch_dlc > 8) {
+			continue;
+		}
+
+		odrive_can::Frame frame{};
+		frame.id = message.cm_hdr.ch_id;
+		frame.length = message.cm_hdr.ch_dlc;
+		memcpy(frame.data, message.cm_data, frame.length);
+
+		int axis_index{-1};
+
+		for (unsigned i = 0; i < AxisCount; ++i) {
+			if (odrive_can::node_id(frame.id) == configured_node(i)) {
+				axis_index = static_cast<int>(i);
+				break;
+			}
+		}
+
+		if (axis_index < 0) {
+			continue;
+		}
+
+		const hrt_abstime now = hrt_absolute_time();
+		Axis &axis = _axes[axis_index];
+		++_rx_frame_count;
+
+		if (odrive_can::parse_heartbeat(frame, axis.heartbeat)) {
+			axis.heartbeat_timestamp = now;
+
+		} else if (odrive_can::parse_encoder_estimates(frame, axis.encoder)) {
+			if (PX4_ISFINITE(axis.encoder.position_turns) && PX4_ISFINITE(axis.encoder.velocity_turns_s)) {
+				axis.encoder_timestamp = now;
+			}
+		} else if (odrive_can::parse_bus_voltage_current(frame, axis.bus)) {
+			if (PX4_ISFINITE(axis.bus.voltage_v)) {
+				axis.bus_timestamp = now;
+			}
+		}
+	}
+}
+
+void ODriveCAN::publish_battery(hrt_abstime now)
+{
+	// Both controllers report the same DC bus; average valid reports to avoid
+	// publishing duplicate battery instances for the two axes.
+	float voltage_sum = 0.f;
+	float current_sum = 0.f;
+	unsigned count = 0;
+	unsigned current_count = 0;
+	const hrt_abstime timeout = 500'000;
+	for (const Axis &axis : _axes) {
+		if (axis.bus_timestamp != 0 && now - axis.bus_timestamp <= timeout) {
+			voltage_sum += axis.bus.voltage_v;
+			if (PX4_ISFINITE(axis.bus.current_a)) {
+				current_sum += axis.bus.current_a;
+				++current_count;
+			}
+			++count;
+		}
+	}
+	if (count > 0) {
+		_battery.setConnected(true);
+		_battery.updateVoltage(voltage_sum / count);
+
+		if (current_count > 0) {
+			_battery.updateCurrent(current_sum / current_count);
+		}
+		_battery.updateAndPublishBatteryStatus(now);
+	} else {
+		_battery.setConnected(false);
+	}
+}
+
+bool ODriveCAN::transmit(const odrive_can::Frame &frame)
+{
+	if (_tx_fd < 0 || frame.id > 0x7ff || frame.length > 8) {
+		return false;
+	}
+
+	can_msg_s message{};
+	message.cm_hdr.ch_id = frame.id;
+	message.cm_hdr.ch_dlc = frame.length;
+	message.cm_hdr.ch_rtr = frame.remote_request;
+	memcpy(message.cm_data, frame.data, frame.length);
+
+	const size_t length = CAN_MSGLEN(frame.length);
+	errno = 0;
+	const ssize_t count = ::write(_tx_fd, &message, length);
+	_last_write_result = count;
+
+	if (count != static_cast<ssize_t>(length)) {
+		++_tx_error_count;
+		++_tx_write_error_count;
+		_last_tx_errno = count < 0 ? errno : 0;
+		return false;
+	}
+
+	return true;
+}
+
+bool ODriveCAN::transmit_both(const odrive_can::Frame &right, const odrive_can::Frame &left)
+{
+	// Do not short-circuit: always make a best effort to command both axes.
+	const bool right_ok = transmit(right);
+	const bool left_ok = transmit(left);
+	return right_ok && left_ok;
+}
+
+bool ODriveCAN::send_setpoints(float right, float left)
+{
+	if (_param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Velocity)) {
+		return transmit_both(
+			       odrive_can::set_input_velocity(configured_node(0), right),
+			       odrive_can::set_input_velocity(configured_node(1), left));
+	}
+
+	return transmit_both(
+		       odrive_can::set_input_torque(configured_node(0), right),
+		       odrive_can::set_input_torque(configured_node(1), left));
+}
+
+bool ODriveCAN::send_zero_and_idle()
+{
+	if (_fd < 0) {
+		return false;
+	}
+
+	const bool zero_ok = send_setpoints(0.f, 0.f);
+	const bool idle_ok = transmit_both(
+			     odrive_can::set_axis_state(configured_node(0), odrive_can::AxisState::Idle),
+			     odrive_can::set_axis_state(configured_node(1), odrive_can::AxisState::Idle));
+	_last_idle_command = hrt_absolute_time();
+	_axes[0].applied_setpoint = 0.f;
+	_axes[1].applied_setpoint = 0.f;
+	return zero_ok && idle_ok;
+}
+
+bool ODriveCAN::configuration_valid() const
+{
+	if (_param_node_right.get() == _param_node_left.get()) {
+		return false;
+	}
+
+	if (_param_watchdog_ms.get() <= 0 || _param_watchdog_ms.get() <= _param_command_timeout_ms.get()) {
+		return false;
+	}
+
+	if (_param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Velocity)) {
+		return _param_max_velocity.get() > FLT_EPSILON && _param_velocity_slew.get() > FLT_EPSILON;
+	}
+
+	if (_param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Torque)) {
+		return _param_max_torque.get() > FLT_EPSILON && _param_torque_slew.get() > FLT_EPSILON;
+	}
+
+	return false;
+}
+
+bool ODriveCAN::axes_ready(hrt_abstime now) const
+{
+	const hrt_abstime heartbeat_timeout = static_cast<hrt_abstime>(_param_heartbeat_timeout_ms.get()) * 1000;
+	const hrt_abstime feedback_timeout = static_cast<hrt_abstime>(_param_feedback_timeout_ms.get()) * 1000;
+
+	for (const Axis &axis : _axes) {
+		if (axis.heartbeat_timestamp == 0 || now - axis.heartbeat_timestamp > heartbeat_timeout
+		    || axis.encoder_timestamp == 0 || now - axis.encoder_timestamp > feedback_timeout
+		    || !axis.heartbeat.healthy()) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+bool ODriveCAN::axes_closed_loop(hrt_abstime now) const
+{
+	if (!axes_ready(now)) {
+		return false;
+	}
+
+	for (const Axis &axis : _axes) {
+		if (axis.heartbeat.axis_state != static_cast<uint8_t>(odrive_can::AxisState::ClosedLoopControl)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+void ODriveCAN::enter_fault(const char *reason)
+{
+	if (_state != DriverState::FaultLatched) {
+		strncpy(_fault_reason, reason, sizeof(_fault_reason) - 1);
+		_fault_reason[sizeof(_fault_reason) - 1] = '\0';
+		PX4_ERR("fault latched: %s", _fault_reason);
+		send_zero_and_idle();
+	}
+
+	_state = DriverState::FaultLatched;
+}
+
+float ODriveCAN::slew(unsigned axis, float target, float rate, hrt_abstime now)
+{
+	if (_last_output_update == 0 || rate <= FLT_EPSILON) {
+		return 0.f;
+	}
+
+	const float elapsed_s = math::constrain(static_cast<float>(now - _last_output_update) * 1e-6f, 0.f, 0.1f);
+	const float maximum_step = rate * elapsed_s;
+	const float difference = math::constrain(target - _axes[axis].applied_setpoint, -maximum_step, maximum_step);
+	return _axes[axis].applied_setpoint + difference;
+}
+
+bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs,
+			      unsigned num_control_groups_updated)
+{
+	const hrt_abstime now = hrt_absolute_time();
+	const actuator_armed_s &armed = _mixing_output.armed();
+	const bool actuator_test = _mixing_output.isActuatorTestRunning();
+	const bool motion_allowed = (armed.armed || actuator_test) && !armed.lockdown && !armed.kill && !armed.termination;
+
+	// Actuator test values are supplied by MixingOutput rather than an actuator
+	// control-group subscription. The test subsystem owns its own command
+	// timeout, so consider the command fresh only while test mode is active.
+	if (num_control_groups_updated > 0 || actuator_test) {
+		_last_control_update = now;
+	}
+
+	if (!motion_allowed) {
+		if (_state != DriverState::Disarmed || now - _last_idle_command >= IdleRepeatUs) {
+			send_zero_and_idle();
+		}
+
+		_state = DriverState::Disarmed;
+		strncpy(_fault_reason, "none", sizeof(_fault_reason));
+		_last_output_update = now;
+		return true;
+	}
+
+	if (_state == DriverState::FaultLatched) {
+		return true;
+	}
+
+	if (!configuration_valid()) {
+		enter_fault("unsafe or incomplete parameter configuration");
+		return true;
+	}
+
+	if (_last_control_update == 0
+	    || now - _last_control_update > static_cast<hrt_abstime>(_param_command_timeout_ms.get()) * 1000) {
+		enter_fault("PX4 actuator command timeout");
+		return true;
+	}
+
+	if (!axes_ready(now)) {
+		enter_fault("ODrive heartbeat, feedback, or health failure");
+		return true;
+	}
+
+	if (_state == DriverState::Disarmed) {
+		const auto mode = static_cast<odrive_can::ControlMode>(_param_control_mode.get());
+		bool ok = transmit_both(odrive_can::set_controller_mode(configured_node(0), mode),
+					odrive_can::set_controller_mode(configured_node(1), mode));
+		ok = send_setpoints(0.f, 0.f) && ok;
+		ok = transmit_both(
+			     odrive_can::set_axis_state(configured_node(0), odrive_can::AxisState::ClosedLoopControl),
+			     odrive_can::set_axis_state(configured_node(1), odrive_can::AxisState::ClosedLoopControl)) && ok;
+
+		if (!ok) {
+			enter_fault("CAN write failed while arming");
+			return true;
+		}
+
+		_state = DriverState::WaitingForClosedLoop;
+		_state_transition_timestamp = now;
+		_last_output_update = now;
+		return true;
+	}
+
+	if (_state == DriverState::WaitingForClosedLoop) {
+		if (axes_closed_loop(now)) {
+			_state = DriverState::Active;
+			_last_output_update = now;
+			PX4_INFO("both axes entered closed loop");
+
+		} else if (now - _state_transition_timestamp > ClosedLoopEntryTimeoutUs) {
+			enter_fault("closed-loop entry timeout");
+			return true;
+		}
+
+		if (!send_setpoints(0.f, 0.f)) {
+			enter_fault("CAN write failed while waiting for closed loop");
+		}
+
+		return true;
+	}
+
+	if (!axes_closed_loop(now)) {
+		enter_fault("axis unexpectedly left closed loop");
+		return true;
+	}
+
+	const float normalized_right = math::constrain((outputs[0] - 1000.f) / 1000.f, -1.f, 1.f);
+	const float normalized_left = math::constrain((outputs[1] - 1000.f) / 1000.f, -1.f, 1.f);
+	const bool velocity_mode = _param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Velocity);
+	const float limit = velocity_mode ? _param_max_velocity.get() : _param_max_torque.get();
+	const float rate = velocity_mode ? _param_velocity_slew.get() : _param_torque_slew.get();
+	const float right = slew(0, normalized_right * limit, rate, now);
+	const float left = slew(1, normalized_left * limit, rate, now);
+
+	if (!send_setpoints(right, left)) {
+		enter_fault("CAN setpoint write failed");
+		return true;
+	}
+
+	_axes[0].applied_setpoint = right;
+	_axes[1].applied_setpoint = left;
+	_last_output_update = now;
+	return true;
+}
+
+void ODriveCAN::publish_feedback(hrt_abstime now)
+{
+	const hrt_abstime timeout = static_cast<hrt_abstime>(_param_feedback_timeout_ms.get()) * 1000;
+
+	if (_axes[0].encoder_timestamp == 0 || _axes[1].encoder_timestamp == 0
+	    || now - _axes[0].encoder_timestamp > timeout || now - _axes[1].encoder_timestamp > timeout) {
+		return;
+	}
+
+	wheel_encoders_s feedback{};
+
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		feedback.wheel_angle[i] = _axes[i].encoder.position_turns * M_TWOPI_F;
+		feedback.wheel_speed[i] = _axes[i].encoder.velocity_turns_s * M_TWOPI_F;
+	}
+
+	feedback.timestamp = now;
+	_wheel_encoders_pub.publish(feedback);
+}
+
+void ODriveCAN::publish_esc_status(hrt_abstime now)
+{
+	esc_status_s status{};
+	status.timestamp = now;
+	status.counter = ++_esc_counter;
+	status.esc_count = AxisCount;
+	status.esc_connectiontype = esc_status_s::ESC_CONNECTION_TYPE_CAN;
+
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const bool online = _axes[i].heartbeat_timestamp != 0
+				    && now - _axes[i].heartbeat_timestamp <= static_cast<hrt_abstime>(_param_heartbeat_timeout_ms.get()) * 1000;
+
+		if (online) {
+			status.esc_online_flags |= 1u << i;
+		}
+
+		if (online && _axes[i].heartbeat.axis_state == static_cast<uint8_t>(odrive_can::AxisState::ClosedLoopControl)) {
+			status.esc_armed_flags |= 1u << i;
+		}
+
+		status.esc[i].timestamp = _axes[i].heartbeat_timestamp;
+		status.esc[i].esc_errorcount = _axes[i].heartbeat.axis_error;
+		status.esc[i].esc_rpm = static_cast<int32_t>(lroundf(_axes[i].encoder.velocity_turns_s * 60.f));
+		status.esc[i].esc_state = _axes[i].heartbeat.axis_state;
+		status.esc[i].actuator_function = esc_report_s::ACTUATOR_FUNCTION_MOTOR1 + i;
+
+		if (!_axes[i].heartbeat.healthy()) {
+			status.esc[i].failures = 1u << esc_report_s::FAILURE_GENERIC;
+		}
+	}
+
+	_esc_status_pub.publish(status);
+}
+
+void ODriveCAN::Run()
+{
+	if (should_exit()) {
+		ScheduleClear();
+		_mixing_output.unregister();
+		send_zero_and_idle();
+		close_can();
+		exit_and_cleanup(desc);
+		return;
+	}
+
+	// NuttX file descriptors are task-group local. Open the CAN character
+	// device from the work queue that performs all subsequent I/O.
+	if (_fd < 0 || _tx_fd < 0) {
+		if (!open_can()) {
+			ScheduleDelayed(500_ms);
+			return;
+		}
+	}
+
+	receive_frames();
+	const hrt_abstime now = hrt_absolute_time();
+	if (now - _last_battery_request >= BatteryRequestPeriodUs) {
+		transmit(odrive_can::get_bus_voltage_current(configured_node(0)));
+		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
+		_last_battery_request = now;
+	}
+	publish_feedback(now);
+	publish_esc_status(now);
+	publish_battery(now);
+	_mixing_output.update();
+
+	if (_parameter_update_sub.updated() && !_mixing_output.armed().armed) {
+		parameter_update_s update{};
+		_parameter_update_sub.copy(&update);
+		updateParams();
+	}
+
+	_mixing_output.updateSubscriptions(false);
+}
+
+int ODriveCAN::print_status()
+{
+	ModuleBase::print_status();
+	const char *state = "unknown";
+
+	switch (_state) {
+	case DriverState::Disarmed: state = "disarmed"; break;
+	case DriverState::WaitingForClosedLoop: state = "waiting for closed loop"; break;
+	case DriverState::Active: state = "active"; break;
+	case DriverState::FaultLatched: state = "FAULT LATCHED"; break;
+	}
+
+	PX4_INFO("state: %s, reason: %s", state, _fault_reason);
+	PX4_INFO("CAN baud: %" PRIu32 ", RX frames: %" PRIu32, _can_baud, _rx_frame_count);
+	PX4_INFO("TX errors: %" PRIu32 " (write %" PRIu32 ", errno %d)",
+		 _tx_error_count, _tx_write_error_count, _last_tx_errno);
+	PX4_INFO("last write: %ld", (long)_last_write_result);
+
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		PX4_INFO("axis %u node %u: state %u error 0x%08" PRIx32 ", heartbeat %" PRIu64 " us ago",
+			 i, configured_node(i), _axes[i].heartbeat.axis_state, _axes[i].heartbeat.axis_error,
+			 _axes[i].heartbeat_timestamp ? hrt_elapsed_time(&_axes[i].heartbeat_timestamp) : 0);
+		PX4_INFO("axis %u bus: %.2f V, %.2f A, response %" PRIu64 " us ago", i,
+			 (double)_axes[i].bus.voltage_v, (double)_axes[i].bus.current_a,
+			 _axes[i].bus_timestamp ? hrt_elapsed_time(&_axes[i].bus_timestamp) : 0);
+	}
+
+	_mixing_output.printStatus();
+	return PX4_OK;
+}
+
+int ODriveCAN::task_spawn(int argc, char *argv[])
+{
+	auto *instance = new ODriveCAN();
+
+	if (instance) {
+		desc.object.store(instance);
+		desc.task_id = task_id_is_work_queue;
+
+		if (instance->init() == PX4_OK) {
+			return PX4_OK;
+		}
+	}
+
+	delete instance;
+	desc.object.store(nullptr);
+	desc.task_id = -1;
+	return PX4_ERROR;
+}
+
+int ODriveCAN::custom_command(int argc, char *argv[])
+{
+	return print_usage("unknown command");
+}
+
+int ODriveCAN::print_usage(const char *reason)
+{
+	if (reason) {
+		PX4_WARN("%s", reason);
+	}
+
+	PRINT_MODULE_DESCRIPTION(
+		R"DESCR_STR(
+### Description
+Safe two-axis actuator output driver for ODrive v3.6 hardware running legacy
+ODrive firmware 0.5.6 CANSimple. It requires cyclic Heartbeat (0x01) and
+Get_Encoder_Estimates (0x09) messages from both configured node IDs.
+
+The ODrive watchdog must be enabled and persisted over USB before use. The
+ODRV_WDOG_MS parameter is a safety acknowledgement and must match the ODrive
+watchdog timeout; CANSimple 0.5.6 cannot read or configure that value.
+
+Normal stop and PX4 failsafe behavior sends zero followed by AXIS_STATE_IDLE.
+Communication or health failures latch until PX4 is disarmed. Actuator test
+while disarmed is intentionally not supported.
+)DESCR_STR");
+	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
+	PRINT_MODULE_USAGE_COMMAND("start");
+	PRINT_MODULE_USAGE_DEFAULT_COMMANDS();
+	return PX4_OK;
+}
+
+extern "C" __EXPORT int odrive_can_main(int argc, char *argv[])
+{
+	return ModuleBase::main(ODriveCAN::desc, argc, argv);
+}
