@@ -28,7 +28,7 @@ parameters:
         type: int32
         default: 0
         min: 0
-        max: 63
+        max: 62
         reboot_required: true
 
       ODRV_NODE_L:
@@ -37,7 +37,7 @@ parameters:
         type: int32
         default: 1
         min: 0
-        max: 63
+        max: 62
         reboot_required: true
 
       ODRV_CTRL_MODE:
@@ -137,3 +137,79 @@ parameters:
         min: 0
         max: 5000
         unit: ms
+
+      ODRV_BAL_EN:
+        description:
+          short: Enable upright control on the dedicated balance target
+        type: boolean
+        default: 0
+
+      ODRV_BAL_KP:
+        description:
+          short: Forward lean feedback in Nm per radian
+        type: float
+        default: 0
+        min: 0
+        max: 1000
+        decimal: 4
+
+      ODRV_BAL_KD:
+        description:
+          short: Forward lean rate feedback in Nm per radian per second
+        type: float
+        default: 0
+        min: 0
+        max: 100
+        decimal: 4
+
+      ODRV_BAL_KV:
+        description:
+          short: Speed error feedback in Nm per encoder turn per second
+        type: float
+        default: 0
+        min: 0
+        max: 100
+        decimal: 4
+
+      ODRV_BAL_KY:
+        description:
+          short: Yaw rate feedback in Nm per radian per second
+        type: float
+        default: 0
+        min: 0
+        max: 100
+        decimal: 4
+
+      ODRV_BAL_TRIM:
+        description:
+          short: Forward lean at equilibrium in radians
+        type: float
+        default: 0
+        min: -0.15
+        max: 0.15
+        decimal: 4
+
+      ODRV_BAL_VMAX:
+        description:
+          short: Motor encoder speed trip in turns per second
+        type: float
+        default: 0
+        min: 0
+        max: 100
+        decimal: 4
+
+      ODRV_BAL_DIR_R:
+        description:
+          short: Right motor sign for forward motion, zero inhibits output
+        type: int32
+        default: 0
+        min: -1
+        max: 1
+
+      ODRV_BAL_DIR_L:
+        description:
+          short: Left motor sign for forward motion, zero inhibits output
+        type: int32
+        default: 0
+        min: -1
+        max: 1

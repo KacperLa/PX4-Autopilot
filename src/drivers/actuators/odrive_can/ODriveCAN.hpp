@@ -34,6 +34,9 @@
 #pragma once
 
 #include "CANSimple.hpp"
+#ifdef RON_BALANCE
+#include "Balance.hpp"
+#endif
 
 #include <lib/mixer_module/mixer_module.hpp>
 #include <lib/battery/battery.h>
@@ -86,6 +89,21 @@ private:
 		float applied_setpoint{0.f};
 	};
 
+	bool drive(hrt_abstime now, float right, float left);
+#ifdef RON_BALANCE
+	void balance();
+	uORB::Subscription _armed_sub{ORB_ID(actuator_armed)};
+	uORB::Subscription _status_sub{ORB_ID(vehicle_status)};
+	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};
+	uORB::Subscription _rate_sub{ORB_ID(vehicle_angular_velocity)};
+	uORB::Subscription _request_sub{ORB_ID(ron_balance_setpoint)};
+	hrt_abstime _balance_tick{0};
+	hrt_abstime _peak_interval{0};
+	hrt_abstime _armed_since{0};
+	hrt_abstime _last_feedback{0};
+	uint8_t _reset_counter{0};
+	bool _saw_disarm{false};
+#endif
 	bool open_can();
 	void close_can();
 	void receive_frames();
@@ -128,6 +146,15 @@ private:
 	char _fault_reason[64]{"none"};
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::ODRV_BAL_EN>) _param_balance,
+		(ParamFloat<px4::params::ODRV_BAL_KP>) _param_kp,
+		(ParamFloat<px4::params::ODRV_BAL_KD>) _param_kd,
+		(ParamFloat<px4::params::ODRV_BAL_KV>) _param_kv,
+		(ParamFloat<px4::params::ODRV_BAL_KY>) _param_ky,
+		(ParamFloat<px4::params::ODRV_BAL_TRIM>) _param_trim,
+		(ParamFloat<px4::params::ODRV_BAL_VMAX>) _param_speed_limit,
+		(ParamInt<px4::params::ODRV_BAL_DIR_R>) _param_right_sign,
+		(ParamInt<px4::params::ODRV_BAL_DIR_L>) _param_left_sign,
 		(ParamInt<px4::params::ODRV_NODE_R>) _param_node_right,
 		(ParamInt<px4::params::ODRV_NODE_L>) _param_node_left,
 		(ParamInt<px4::params::ODRV_CTRL_MODE>) _param_control_mode,

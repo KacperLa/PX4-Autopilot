@@ -18,3 +18,17 @@ px4_add_module(
 )
 
 px4_add_unit_gtest(SRC CANSimpleTest.cpp)
+
+if(PX4_BOARD_LABEL STREQUAL "balance")
+    find_program(RON_RUSTC rustc REQUIRED)
+    set(balance_object ${CMAKE_CURRENT_BINARY_DIR}/ron_balance.o)
+    add_custom_command(OUTPUT ${balance_object}
+        COMMAND ${RON_RUSTC} --edition 2024 --crate-type lib --emit obj
+            --target thumbv7em-none-eabihf -C target-cpu=cortex-m7
+            -C panic=abort -C opt-level=3 -D warnings
+            ${CMAKE_CURRENT_SOURCE_DIR}/balance.rs -o ${balance_object}
+        DEPENDS balance.rs VERBATIM)
+    set_source_files_properties(${balance_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(drivers__actuators__odrive_can PRIVATE Balance.cpp ${balance_object})
+    target_compile_definitions(drivers__actuators__odrive_can PRIVATE RON_BALANCE)
+endif()

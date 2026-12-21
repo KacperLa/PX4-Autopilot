@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+rustc --edition 2024 --test -D warnings balance.rs -o "$work/tests"
+"$work/tests"
+rustc --edition 2024 --crate-type lib --emit obj -C panic=abort -O balance.rs -o "$work/controller.o"
+args=()
+if [[ -n ${GTEST_ROOT:-} ]]; then
+    args+=("-I$GTEST_ROOT/include" "-L$GTEST_ROOT/lib/$(g++ -dumpmachine)")
+fi
+g++ -std=c++17 -Wall -Wextra -Werror "${args[@]}" BalanceTest.cpp CANSimpleTest.cpp \
+    "$work/controller.o" -lgtest_main -lgtest -pthread -o "$work/bridge"
+"$work/bridge"

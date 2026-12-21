@@ -64,7 +64,11 @@ ODriveCAN::~ODriveCAN()
 int ODriveCAN::init()
 {
 	updateParams();
+#ifdef RON_BALANCE
+	ScheduleOnInterval(4000);
+#else
 	ScheduleOnInterval(CommandPeriodUs);
+#endif
 	return PX4_OK;
 }
 
@@ -124,7 +128,8 @@ void ODriveCAN::receive_frames()
 		return;
 	}
 
-	while (true) {
+	// Bound work per tick even when the CAN RX queue is continuously busy.
+	for (unsigned n = 0; n < 32; ++n) {
 		can_msg_s message{};
 		const ssize_t count = ::read(_fd, &message, sizeof(message));
 
@@ -136,7 +141,8 @@ void ODriveCAN::receive_frames()
 			break;
 		}
 
-		if (message.cm_hdr.ch_rtr || message.cm_hdr.ch_id > 0x7ff || message.cm_hdr.ch_dlc > 8) {
+		if (message.cm_hdr.ch_rtr || message.cm_hdr.ch_id > 0x7ff || message.cm_hdr.ch_dlc > 8
+		    || count < static_cast<ssize_t>(CAN_MSGLEN(message.cm_hdr.ch_dlc))) {
 			continue;
 		}
 
@@ -168,6 +174,10 @@ void ODriveCAN::receive_frames()
 		} else if (odrive_can::parse_encoder_estimates(frame, axis.encoder)) {
 			if (PX4_ISFINITE(axis.encoder.position_turns) && PX4_ISFINITE(axis.encoder.velocity_turns_s)) {
 				axis.encoder_timestamp = now;
+
+			} else {
+				axis.encoder = {};
+				axis.encoder_timestamp = 0;
 			}
 		} else if (odrive_can::parse_bus_voltage_current(frame, axis.bus)) {
 			if (PX4_ISFINITE(axis.bus.voltage_v)) {
@@ -211,7 +221,7 @@ void ODriveCAN::publish_battery(hrt_abstime now)
 
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
-	if (_tx_fd < 0 || frame.id > 0x7ff || frame.length > 8) {
+	if (odrive_can::node_id(frame.id) >= 63 || _tx_fd < 0 || frame.id > 0x7ff || frame.length > 8) {
 		return false;
 	}
 
@@ -275,7 +285,9 @@ bool ODriveCAN::send_zero_and_idle()
 
 bool ODriveCAN::configuration_valid() const
 {
-	if (_param_node_right.get() == _param_node_left.get()) {
+	if (_param_node_right.get() < 0 || _param_node_right.get() >= 63 ||
+	    _param_node_left.get() < 0 || _param_node_left.get() >= 63 ||
+	    _param_node_right.get() == _param_node_left.get()) {
 		return false;
 	}
 
@@ -352,6 +364,10 @@ float ODriveCAN::slew(unsigned axis, float target, float rate, hrt_abstime now)
 bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs,
 			      unsigned num_control_groups_updated)
 {
+#ifdef RON_BALANCE
+	// The balance target never accepts actuator-test, PWM or rover mixer output.
+	return false;
+#else
 	const hrt_abstime now = hrt_absolute_time();
 	const actuator_armed_s &armed = _mixing_output.armed();
 	const bool actuator_test = _mixing_output.isActuatorTestRunning();
@@ -375,6 +391,17 @@ bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs
 		return true;
 	}
 
+	if (num_outputs < 2 || !PX4_ISFINITE(outputs[0]) || !PX4_ISFINITE(outputs[1])) {
+		enter_fault("invalid wheel outputs");
+		return true;
+	}
+
+	return drive(now, outputs[0], outputs[1]);
+#endif
+}
+
+bool ODriveCAN::drive(hrt_abstime now, float right_input, float left_input)
+{
 	if (_state == DriverState::FaultLatched) {
 		return true;
 	}
@@ -400,9 +427,9 @@ bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs
 		bool ok = transmit_both(odrive_can::set_controller_mode(configured_node(0), mode),
 					odrive_can::set_controller_mode(configured_node(1), mode));
 		ok = send_setpoints(0.f, 0.f) && ok;
-		ok = transmit_both(
+		ok = ok && transmit_both(
 			     odrive_can::set_axis_state(configured_node(0), odrive_can::AxisState::ClosedLoopControl),
-			     odrive_can::set_axis_state(configured_node(1), odrive_can::AxisState::ClosedLoopControl)) && ok;
+			     odrive_can::set_axis_state(configured_node(1), odrive_can::AxisState::ClosedLoopControl));
 
 		if (!ok) {
 			enter_fault("CAN write failed while arming");
@@ -416,7 +443,8 @@ bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs
 	}
 
 	if (_state == DriverState::WaitingForClosedLoop) {
-		if (axes_closed_loop(now)) {
+		if (axes_closed_loop(now) && _axes[0].heartbeat_timestamp > _state_transition_timestamp
+		    && _axes[1].heartbeat_timestamp > _state_transition_timestamp) {
 			_state = DriverState::Active;
 			_last_output_update = now;
 			PX4_INFO("both axes entered closed loop");
@@ -438,13 +466,19 @@ bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs
 		return true;
 	}
 
-	const float normalized_right = math::constrain((outputs[0] - 1000.f) / 1000.f, -1.f, 1.f);
-	const float normalized_left = math::constrain((outputs[1] - 1000.f) / 1000.f, -1.f, 1.f);
+#ifdef RON_BALANCE
+	// Rust already applied torque and slew limits in physical units.
+	const float right = right_input;
+	const float left = left_input;
+#else
+	const float normalized_right = math::constrain((right_input - 1000.f) / 1000.f, -1.f, 1.f);
+	const float normalized_left = math::constrain((left_input - 1000.f) / 1000.f, -1.f, 1.f);
 	const bool velocity_mode = _param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Velocity);
 	const float limit = velocity_mode ? _param_max_velocity.get() : _param_max_torque.get();
 	const float rate = velocity_mode ? _param_velocity_slew.get() : _param_torque_slew.get();
 	const float right = slew(0, normalized_right * limit, rate, now);
 	const float left = slew(1, normalized_left * limit, rate, now);
+#endif
 
 	if (!send_setpoints(right, left)) {
 		enter_fault("CAN setpoint write failed");
@@ -526,7 +560,11 @@ void ODriveCAN::Run()
 	// device from the work queue that performs all subsequent I/O.
 	if (_fd < 0 || _tx_fd < 0) {
 		if (!open_can()) {
+#ifdef RON_BALANCE
+			ScheduleOnInterval(4000, 500000);
+#else
 			ScheduleDelayed(500_ms);
+#endif
 			return;
 		}
 	}
@@ -538,6 +576,17 @@ void ODriveCAN::Run()
 		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
 		_last_battery_request = now;
 	}
+#ifdef RON_BALANCE
+	balance();
+
+	if (now - _last_feedback >= CommandPeriodUs) {
+		_last_feedback = now;
+		publish_feedback(now);
+		publish_esc_status(now);
+		publish_battery(now);
+	}
+
+#else
 	publish_feedback(now);
 	publish_esc_status(now);
 	publish_battery(now);
@@ -550,6 +599,7 @@ void ODriveCAN::Run()
 	}
 
 	_mixing_output.updateSubscriptions(false);
+#endif
 }
 
 int ODriveCAN::print_status()
@@ -579,7 +629,16 @@ int ODriveCAN::print_status()
 			 _axes[i].bus_timestamp ? hrt_elapsed_time(&_axes[i].bus_timestamp) : 0);
 	}
 
+#ifdef RON_BALANCE
+	PX4_INFO("balance target 250 Hz, peak interval %" PRIu64 " us", _peak_interval);
+	PX4_INFO("encoder R/L %.3f %.3f turns/s, age %" PRIu64 " %" PRIu64 " us",
+		 (double)_axes[0].encoder.velocity_turns_s, (double)_axes[1].encoder.velocity_turns_s,
+		 hrt_elapsed_time(&_axes[0].encoder_timestamp), hrt_elapsed_time(&_axes[1].encoder_timestamp));
+	PX4_INFO("balance enabled %d, applied R/L %.3f %.3f Nm", (int)_param_balance.get(),
+		 (double)_axes[0].applied_setpoint, (double)_axes[1].applied_setpoint);
+#else
 	_mixing_output.printStatus();
+#endif
 	return PX4_OK;
 }
 
