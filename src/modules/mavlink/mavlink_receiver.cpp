@@ -2465,6 +2465,21 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 	}
 
 #ifdef RON_BALANCE_LINK
+	if (mavlink_tunnel.payload_type == 0 && memcmp(mavlink_tunnel.payload, "RCL1", 4) == 0) {
+		const bool telem1 = _mavlink.get_protocol() == Protocol::SERIAL
+				     && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0;
+		ron_drive_clear_s request{};
+
+		if (msg->magic == MAVLINK_STX && ron::addressed(telem1, mavlink_system.sysid, mavlink_system.compid,
+				msg->sysid, msg->compid, tunnel_target_system, mavlink_tunnel.target_component)
+		    && ron::decode_clear(mavlink_tunnel.payload, mavlink_tunnel.payload_length, request)) {
+			request.timestamp = hrt_absolute_time();
+			_ron_clear_pub.publish(request);
+		}
+
+		return;
+	}
+
 	if (mavlink_tunnel.payload_type == 0 && memcmp(mavlink_tunnel.payload, "RCG1", 4) == 0) {
 		const bool telem1 = _mavlink.get_protocol() == Protocol::SERIAL
 				     && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0;

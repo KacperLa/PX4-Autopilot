@@ -48,4 +48,47 @@ void encode(const Status &s, uint8_t *p)
 	static_assert(sizeof(fields) + 32 == StatusLength, "status payload size");
 	memcpy(p + 32, fields, sizeof(fields));
 }
+constexpr unsigned DriveLength = 120;
+
+template<class Status>
+void encode_drive(const Status &s, unsigned i, uint8_t *p)
+{
+	memcpy(p, "ROD1", 4);
+	memcpy(p + 4, &s.timestamp, 8);
+	memcpy(p + 12, &s.clear_echo, 8);
+	memcpy(p + 20, &s.fault_time, 8);
+	memcpy(p + 28, &s.last_error_time[i], 8);
+	memcpy(p + 36, &s.motor[i], 8);
+	memcpy(p + 44, &s.last_motor[i], 8);
+	const uint32_t words[] = {s.axis_error[i], s.encoder[i], s.controller[i], s.last_axis[i],
+				  s.last_encoder[i], s.last_controller[i], s.errors[i], s.rx_frames,
+				  s.tx_frames, s.rx_errors, s.tx_errors};
+	memcpy(p + 52, words, sizeof(words));
+	memcpy(p + 96, &s.voltage[i], 4);
+	memcpy(p + 100, &s.current[i], 4);
+	memcpy(p + 104, &s.heartbeat_ms[i], 2);
+	memcpy(p + 106, &s.encoder_ms[i], 2);
+	memcpy(p + 108, &s.bus_ms[i], 2);
+	p[110] = i;
+	p[111] = s.node[0];
+	p[112] = s.node[1];
+	p[113] = s.state[i];
+	p[114] = s.flags[i] | (s.last_flags[i] << 4);
+	p[115] = s.valid[i];
+	p[116] = s.clear_result;
+	p[117] = s.last_fault;
+	p[118] = s.fault;
+	p[119] = s.driver_state | (s.clear_ready << 7);
+}
+
+template<class Request>
+bool decode_clear(const uint8_t *p, unsigned length, Request &r)
+{
+	if (length != 14 || memcmp(p, "RCL1", 4) != 0) { return false; }
+
+	memcpy(&r.echo, p + 4, 8);
+	r.right = p[12];
+	r.left = p[13];
+	return r.echo && r.right < 63 && r.left < 63 && r.left != r.right;
+}
 } // namespace ron

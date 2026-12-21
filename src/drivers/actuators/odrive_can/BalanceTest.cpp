@@ -180,3 +180,85 @@ TEST(BalanceGate, ContinuousDwell)
 	EXPECT_FALSE(dwell.update(now+1020000,false,500));
 }
 } // namespace
+
+#include "DriveDiagnostics.hpp"
+
+TEST(DriveDiagnostics, TransientAndLatchedHistory)
+{
+	ron::DriveDetail d{};
+	odrive_can::Heartbeat h{};
+	h.controller_flags = 128;
+	d.heartbeat(10, h);
+	EXPECT_FALSE(d.trip);
+	h.axis_error = 256;
+	h.encoder_flags = 1;
+	d.heartbeat(20, h);
+	d.heartbeat(21, h);
+	EXPECT_EQ(d.count, 1u);
+	EXPECT_EQ(d.last_time, 20u);
+	EXPECT_EQ(d.last_flags, 2);
+	odrive_can::Frame f{odrive_can::make_id(1, odrive_can::Command::GetEncoderError), 8, {4}};
+	EXPECT_TRUE(d.receive(22, f));
+	d.heartbeat(23, {});
+	EXPECT_TRUE(d.trip);
+	EXPECT_EQ(d.last_axis, 256u);
+	EXPECT_EQ(d.last[1], 4u);
+	d.heartbeat(24, h);
+	EXPECT_EQ(d.count, 2u);
+	EXPECT_EQ(d.last[1], 0u);
+}
+
+TEST(DriveDiagnostics, FullMotorWidthAndAges)
+{
+	ron::DriveDetail d{};
+	odrive_can::Frame f{odrive_can::make_id(4, odrive_can::Command::GetMotorError), 8, {8,0,0,0,8}};
+	EXPECT_TRUE(d.receive(100, f));
+	EXPECT_EQ(d.value[0], 0x800000008ULL);
+	f.length = 4;
+	EXPECT_FALSE(d.receive(110, f));
+	f.length = 8;
+	f.remote_request = true;
+	EXPECT_FALSE(d.receive(120, f));
+	EXPECT_EQ(d.stamp[0], 100u);
+	EXPECT_EQ(ron::age_ms(10100, 100), 10);
+	EXPECT_EQ(ron::age_ms(100, 0), UINT16_MAX);
+	EXPECT_EQ(ron::age_ms(100, 101), UINT16_MAX);
+}
+
+struct ClearTestRequest {
+	uint64_t timestamp{105}, echo{100};
+	uint8_t right{2}, left{3};
+};
+
+TEST(DriveDiagnostics, ClearInterlocks)
+{
+	ClearTestRequest r;
+	EXPECT_FALSE(ron::ClearGuard{}.accept(r, 110, 100, false, 2, 3));
+	EXPECT_FALSE(ron::ClearGuard{}.accept(r, 110, 100, true, 3, 2));
+	EXPECT_FALSE(ron::ClearGuard{}.accept(r, 110, 99, true, 2, 3));
+	EXPECT_FALSE(ron::ClearGuard{}.accept(r, 400101, 100, true, 2, 3));
+	ron::ClearGuard g;
+	ASSERT_TRUE(g.accept(r, 110, 100, true, 2, 3));
+	g.confirm(120, true, true, 110, 115);
+	EXPECT_EQ(g.result, 1);
+	g.confirm(130, true, false, 120, 125);
+	EXPECT_EQ(g.result, 1);
+	g.confirm(140, true, true, 130, 135);
+	EXPECT_EQ(g.result, 2);
+	EXPECT_FALSE(g.accept(r, 150, 100, true, 2, 3));
+	EXPECT_EQ(g.result, 2);
+}
+
+TEST(DriveDiagnostics, ClearTimeoutAndEncoding)
+{
+	uint8_t p[14] = {'R','C','L','1',100,0,0,0,0,0,0,0,2,3};
+	ClearTestRequest r;
+	EXPECT_FALSE(ron::decode_clear(p, 13, r));
+	ASSERT_TRUE(ron::decode_clear(p, 14, r));
+	ron::ClearGuard g;
+	ASSERT_TRUE(g.accept(r, 110, 100, true, 2, 3));
+	g.confirm(1600000, true, true, 200, 200);
+	EXPECT_EQ(g.result, 5);
+	p[12] = 3;
+	EXPECT_FALSE(ron::decode_clear(p, 14, r));
+}

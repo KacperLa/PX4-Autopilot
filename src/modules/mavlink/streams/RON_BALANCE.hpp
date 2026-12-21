@@ -1,4 +1,5 @@
 #pragma once
+#include <uORB/topics/ron_drive_status.h>
 
 #include <uORB/topics/ron_balance_status.h>
 #include <drivers/actuators/odrive_can/BalanceWire.hpp>
@@ -13,12 +14,15 @@ public:
 	uint16_t get_id() override { return get_id_static(); }
 	unsigned get_size() override
 	{
-		return _sub.advertised() ? MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES : 0;
+		return _sub.advertised() ? 2 * (MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES) : 0;
 	}
 
 private:
 	explicit MavlinkStreamRonBalance(Mavlink *link) : MavlinkStream(link) {}
 	uORB::Subscription _sub{ORB_ID(ron_balance_status)};
+
+	uORB::Subscription _drive{ORB_ID(ron_drive_status)};
+	unsigned _side{0};
 
 	bool send() override
 	{
@@ -35,6 +39,16 @@ private:
 		packet.payload_length = ron::StatusLength;
 		ron::encode(status, packet.payload);
 		mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+		ron_drive_status_s drive{};
+
+		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
+		    && _drive.update(&drive)) {
+			packet.payload_length = ron::DriveLength;
+			ron::encode_drive(drive, _side, packet.payload);
+			_side ^= 1;
+			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+		}
+
 		return true;
 	}
 };

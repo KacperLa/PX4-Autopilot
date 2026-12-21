@@ -138,11 +138,17 @@ void ODriveCAN::receive_frames()
 		}
 
 		if (count < static_cast<ssize_t>(CAN_MSGLEN(0)) || count > static_cast<ssize_t>(sizeof(message))) {
+#ifdef RON_BALANCE
+			++_diag.rx_errors;
+#endif
 			break;
 		}
 
 		if (message.cm_hdr.ch_rtr || message.cm_hdr.ch_id > 0x7ff || message.cm_hdr.ch_dlc > 8
 		    || count < static_cast<ssize_t>(CAN_MSGLEN(message.cm_hdr.ch_dlc))) {
+#ifdef RON_BALANCE
+			++_diag.rx_errors;
+#endif
 			continue;
 		}
 
@@ -170,6 +176,9 @@ void ODriveCAN::receive_frames()
 
 		if (odrive_can::parse_heartbeat(frame, axis.heartbeat)) {
 			axis.heartbeat_timestamp = now;
+#ifdef RON_BALANCE
+			_detail[axis_index].heartbeat(now, axis.heartbeat);
+#endif
 
 		} else if (odrive_can::parse_encoder_estimates(frame, axis.encoder)) {
 			if (PX4_ISFINITE(axis.encoder.position_turns) && PX4_ISFINITE(axis.encoder.velocity_turns_s)) {
@@ -182,7 +191,15 @@ void ODriveCAN::receive_frames()
 		} else if (odrive_can::parse_bus_voltage_current(frame, axis.bus)) {
 			if (PX4_ISFINITE(axis.bus.voltage_v)) {
 				axis.bus_timestamp = now;
+
+			} else {
+				axis.bus_timestamp = 0;
 			}
+
+#ifdef RON_BALANCE
+		} else {
+			_detail[axis_index].receive(now, frame);
+#endif
 		}
 	}
 }
@@ -243,6 +260,9 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 		return false;
 	}
 
+#ifdef RON_BALANCE
+	++_diag.tx_frames;
+#endif
 	return true;
 }
 
@@ -533,7 +553,11 @@ void ODriveCAN::publish_esc_status(hrt_abstime now)
 		}
 
 		status.esc[i].timestamp = _axes[i].heartbeat_timestamp;
+#ifdef RON_BALANCE
+		status.esc[i].esc_errorcount = _detail[i].count;
+#else
 		status.esc[i].esc_errorcount = _axes[i].heartbeat.axis_error;
+#endif
 		status.esc[i].esc_rpm = static_cast<int32_t>(lroundf(_axes[i].encoder.velocity_turns_s * 60.f));
 		status.esc[i].esc_state = _axes[i].heartbeat.axis_state;
 		status.esc[i].actuator_function = esc_report_s::ACTUATOR_FUNCTION_MOTOR1 + i;
@@ -572,13 +596,21 @@ void ODriveCAN::Run()
 
 	receive_frames();
 	const hrt_abstime now = hrt_absolute_time();
-	if (now - _last_battery_request >= BatteryRequestPeriodUs) {
+#ifdef RON_BALANCE
+	balance();
+	// Keep ordinary battery telemetry after the control path. A diagnostic
+	// request must never be the only thing feeding an active axis watchdog.
+	const bool poll_bus = _state == DriverState::Active && _last_control_update == _balance_tick;
+#else
+	const bool poll_bus = true;
+#endif
+
+	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs) {
 		transmit(odrive_can::get_bus_voltage_current(configured_node(0)));
 		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
 		_last_battery_request = now;
 	}
 #ifdef RON_BALANCE
-	balance();
 
 	if (now - _last_feedback >= CommandPeriodUs) {
 		_last_feedback = now;

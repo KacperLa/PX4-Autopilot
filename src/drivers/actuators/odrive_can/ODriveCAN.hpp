@@ -36,6 +36,9 @@
 #include "CANSimple.hpp"
 #ifdef RON_BALANCE
 #include "Balance.hpp"
+#include "DriveDiagnostics.hpp"
+#include <uORB/topics/ron_drive_status.h>
+#include <uORB/topics/ron_drive_clear.h>
 #endif
 
 #include <lib/mixer_module/mixer_module.hpp>
@@ -92,6 +95,14 @@ private:
 	bool drive(hrt_abstime now, float right, float left);
 #ifdef RON_BALANCE
 	void balance();
+	void diagnostics(hrt_abstime now, bool safe);
+	ron::DriveDetail _detail[2]{};
+	ron::ClearGuard _clear{};
+	ron_drive_status_s _diag{};
+	hrt_abstime _last_detail_request{};
+	uint8_t _poll_index{};
+	uORB::Subscription _clear_sub{ORB_ID(ron_drive_clear)};
+	uORB::Publication<ron_drive_status_s> _diag_pub{ORB_ID(ron_drive_status)};
 	uORB::Subscription _armed_sub{ORB_ID(actuator_armed)};
 	uORB::Subscription _status_sub{ORB_ID(vehicle_status)};
 	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};

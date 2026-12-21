@@ -51,6 +51,8 @@ void ODriveCAN::balance()
 			if (configured_node(0) != right || configured_node(1) != left) {
 				_axes[0] = Axis{};
 				_axes[1] = Axis{};
+				_detail[0] = {};
+				_detail[1] = {};
 			}
 		}
 	}
@@ -68,7 +70,10 @@ void ODriveCAN::balance()
 		_cg.reset();
 	}
 
-	const bool feedback = ron::feedback_valid(now, attitude.timestamp_sample, rates.timestamp_sample,
+	// A second clean heartbeat in this same CAN batch must not hide a fault.
+	const bool transient = _detail[0].trip || _detail[1].trip;
+	_detail[0].trip = _detail[1].trip = false;
+	const bool feedback = !transient && ron::feedback_valid(now, attitude.timestamp_sample, rates.timestamp_sample,
 			      _axes[0].encoder_timestamp, _axes[1].encoder_timestamp, elapsed) && axes_ready(now);
 	const matrix::Quatf q(attitude.q);
 	const float norm = q.norm_squared();
@@ -165,6 +170,9 @@ void ODriveCAN::balance()
 		_cg.reset();
 	}
 
+	diagnostics(now, disarmed && !armed.kill && !armed.lockdown && !armed.termination
+		    && !armed.in_esc_calibration_mode && !status.failsafe && _param_balance.get() == 0 && both_idle);
+
 	if (now - _last_report >= CommandPeriodUs || _state != _reported_state) {
 		_last_report = now;
 		_reported_state = _state;
@@ -193,4 +201,96 @@ void ODriveCAN::balance()
 		_cg.remember(now);
 		_balance_pub.publish(report);
 	}
+}
+
+void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
+{
+	using namespace odrive_can;
+	const uint8_t right = configured_node(0);
+	const uint8_t left = configured_node(1);
+	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
+	const bool valid_nodes = right < 63 && left < 63 && left != right;
+	const bool ready = safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
+			   && ron::fresh(now, _axes[0].heartbeat_timestamp, hb_timeout * 1000)
+			   && ron::fresh(now, _axes[1].heartbeat_timestamp, hb_timeout * 1000);
+	const bool healthy = _axes[0].heartbeat.healthy() && _axes[1].heartbeat.healthy();
+	_clear.confirm(now, ready, healthy, _axes[0].heartbeat_timestamp, _axes[1].heartbeat_timestamp);
+	ron_drive_clear_s request{};
+
+	if (_clear_sub.update(&request)
+	    && _clear.accept(request, now, _diag.timestamp, ready && !healthy && _diag.clear_ready, right, left)) {
+		// Legacy clear is board-wide. Address each configured node once, never retry.
+		if (!transmit_both(Frame{make_id(right, Command::ClearErrors), 0, {}},
+				   Frame{make_id(left, Command::ClearErrors), 0, {}})) {
+			_clear.result = 4;
+		}
+
+		_clear.sent = hrt_absolute_time();
+
+	} else if (_state == DriverState::Disarmed && valid_nodes && now - _last_detail_request >= 50000
+		   && _axes[0].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
+		   && _axes[1].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
+		   && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
+		   && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000)) {
+		// Extra error queries feed the 0.5.6 watchdog. Only poll fresh idle axes.
+		constexpr Command commands[] = {Command::GetMotorError, Command::GetEncoderError,
+						Command::GetControllerError, Command::GetBusVoltageCurrent};
+		const auto cmd = commands[_poll_index / 2];
+		const uint8_t node = configured_node(_poll_index % 2);
+		_poll_index = (_poll_index + 1) % 8;
+		_last_detail_request = now;
+		transmit(Frame{make_id(node, cmd), 8, {}, true});
+	}
+
+	if (_fault_id && !_diag.fault) {
+		_diag.fault_time = now;
+		_diag.last_fault = _fault_id;
+	}
+
+	if (now - _diag.timestamp < 200000 && _diag.fault == _fault_id && _diag.clear_result == _clear.result) {
+		return;
+	}
+
+	_diag.timestamp = now;
+	_diag.clear_result = _clear.result;
+	_diag.clear_echo = _clear.echo;
+	_diag.clear_ready = ready && !healthy && _clear.result != 1;
+	_diag.fault = _fault_id;
+	_diag.driver_state = static_cast<uint8_t>(_state);
+	_diag.rx_frames = _rx_frame_count;
+	_diag.tx_errors = _tx_error_count;
+
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const auto &a = _axes[i];
+		const auto &d = _detail[i];
+		_diag.node[i] = configured_node(i);
+		_diag.state[i] = a.heartbeat.axis_state;
+		_diag.flags[i] = ron::error_flags(a.heartbeat);
+		_diag.axis_error[i] = a.heartbeat.axis_error;
+		_diag.heartbeat_ms[i] = ron::age_ms(now, a.heartbeat_timestamp);
+		_diag.encoder_ms[i] = ron::age_ms(now, a.encoder_timestamp);
+		_diag.bus_ms[i] = ron::age_ms(now, a.bus_timestamp);
+		_diag.voltage[i] = a.bus.voltage_v;
+		_diag.current[i] = a.bus.current_a;
+		_diag.valid[i] = (hb_timeout >= 50 && hb_timeout <= 300
+				  && ron::fresh(now, a.heartbeat_timestamp, hb_timeout * 1000) ? 8 : 0)
+				 | (ron::fresh(now, a.bus_timestamp, 500000) ? 16 : 0);
+
+		for (unsigned j = 0; j < 3; ++j) {
+			if (ron::fresh(now, d.stamp[j], 600000)) { _diag.valid[i] |= 1u << j; }
+		}
+
+		_diag.motor[i] = d.value[0];
+		_diag.encoder[i] = d.value[1];
+		_diag.controller[i] = d.value[2];
+		_diag.errors[i] = d.count;
+		_diag.last_error_time[i] = d.last_time;
+		_diag.last_axis[i] = d.last_axis;
+		_diag.last_flags[i] = d.last_flags;
+		_diag.last_motor[i] = d.last[0];
+		_diag.last_encoder[i] = d.last[1];
+		_diag.last_controller[i] = d.last[2];
+	}
+
+	_diag_pub.publish(_diag);
 }

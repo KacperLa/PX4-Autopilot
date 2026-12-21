@@ -76,6 +76,7 @@ void LoggedTopics::add_default_topics()
 	add_topic("esc_eeprom_read");
 	add_topic("esc_status", 100);
 	add_optional_topic("ron_balance_status", 20);
+	add_optional_topic("ron_drive_status", 100);
 	add_topic("failure_detector_status", 100);
 	add_topic("failsafe_flags");
 	add_optional_topic("follow_target", 500);

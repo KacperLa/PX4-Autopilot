@@ -200,3 +200,70 @@ Flag bits 1, 2, 4, 8 and 16 indicate feedback and quaternion validity,
 fresh estimate, balance enabled, qualified dwell and torque at limit.
 Velocities are raw motor turns/s and torque columns are commanded motor Nm.
 Use the accepted echo and applied angle to confirm receipt and response.
+
+## ODrive diagnostics and recovery
+
+Run from Tools/ron-link, with exclusive UART access. Capture a timestamped
+session while commissioning with motor power isolated.
+
+```sh
+target/debug/ron-link "$LINK" diagnostics | tee "drives-$(date +%Y%m%d-%H%M%S).csv"
+```
+
+Each row identifies one wheel and CAN node. PX4 alternates right and left
+at up to five reports per second total. Times are microseconds since PX4
+boot. Age fields use milliseconds. NA means missing, stale or unsupported.
+If rows stop, the connection is unknown. Do not assume a healthy drive.
+State 1 is idle and 8 is closed loop. Flags identify the affected subsystem
+from the heartbeat. Bit masks include their raw hex values and names for
+legacy ODrive 0.5.6. Controller flag bit 7 means trajectory complete.
+Temperature readings are unavailable over this CAN protocol, although
+overtemperature errors are decoded. Voltage and current are DC bus readings,
+which can be shared by both axes. Do not add them together.
+
+Heartbeat and cyclic CAN reports are received while balancing. Configure
+cyclic motor, encoder and controller errors on the drives for detailed live
+coverage. Fresh detail expires after 600 ms and bus values after 500 ms.
+Normal battery requests continue after successful active control updates.
+Additional polling only runs disarmed with two fresh idle axes. Any CAN
+request can feed this firmware's watchdog. Test watchdog expiry independently.
+RX counts matching CAN frames, TX counts successful writes, RX errors cover
+read and malformed-frame failures, and TX errors cover write failures.
+These counters do not measure physical bus error rates or prove delivery.
+
+PX4 keeps the last driver trip and most recent heartbeat incident per wheel,
+including a counter, original flags, time and accumulated detail masks.
+UNRESOLVED means the flagged subsystem has no captured nonzero detail.
+History survives an error clear, but restarting the driver or remapping
+nodes can discard it. Archive the CSV and PX4 ULog ron_drive_status topic.
+Reports are sampled and can skip intermediate changes. There is no permanent
+onboard fault journal. A fault in any heartbeat in a CAN batch inhibits
+control even if followed immediately by a clean heartbeat.
+
+### Explicit clear
+
+Save diagnostics first. Restrain the robot, isolate motor power, resolve
+the cause and check that no other axes share the controller. Legacy
+ClearErrors affects the entire ODrive, including other axes on that board.
+Disarm PX4, set ODRV_BAL_EN to zero and verify both nodes are idle.
+Stop the diagnostic reader before issuing this command.
+
+```sh
+target/debug/ron-link "$LINK" clear-errors --both-idle
+```
+
+Only use on a trusted isolated link. The tool requires a recent disarmed
+heartbeat. PX4 independently checks commander state, inhibits, two fresh
+idle heartbeats, an existing error, matching nodes and the latest report
+timestamp. It issues one write per node, with no automatic retries.
+Result 1 means submitted, 2 means both idle heartbeats subsequently read
+healthy, 3 refused, 4 write failure and 5 unconfirmed. A timeout or partial
+write leaves the state uncertain. Verify both drives before any further
+action. Healthy heartbeats do not prove the underlying cause was repaired.
+No clear request enables balance, arms PX4 or resets the recorded history.
+
+ROD1 is a 120-byte little-endian MAVLink 2 TUNNEL payload alongside RBS1.
+See BalanceWire.hpp and Tools/ron-link/src/drive.rs. RCL1 uses <4sQBB>
+with the report timestamp and right/left node IDs. Source and target IDs
+follow the same rules as RCG1. IDs do not authenticate commands.
+Protocol reference [ODrive 0.5.6 CANSimple](https://github.com/odriverobotics/ODrive/blob/fw-v0.5.6/Firmware/communication/can/can_simple.cpp).

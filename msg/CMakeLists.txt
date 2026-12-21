@@ -259,6 +259,8 @@ set(msg_files
 	Vtx.msg
 	RonBalanceCg.msg
 	RonBalanceStatus.msg
+	RonDriveStatus.msg
+	RonDriveClear.msg
 	RonBalanceSetpoint.msg
 	WheelEncoders.msg
 	YawEstimatorStatus.msg

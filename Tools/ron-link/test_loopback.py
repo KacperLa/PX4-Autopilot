@@ -41,6 +41,59 @@ class Simulation(unittest.TestCase):
         self.assertEqual((msg.target_system, msg.target_component), (1, 1))
         return msg
 
+    def drive(self, stamp=123456, echo=0, result=0, ready=True):
+        payload = bytearray(128)
+        struct.pack_into("<4sQQ", payload, 0, b"ROD1", stamp, echo)
+        struct.pack_into("<Q", payload, 36, 1 << 35)
+        struct.pack_into("<II", payload, 52, 256, 4)
+        struct.pack_into("<ff", payload, 96, 23.75, -1.5)
+        payload[110:120] = bytes([1, 2, 3, 1, 2, 31, result, 3, 0, 128 if ready else 0])
+        self.send(self.encoder.tunnel_encode(1, 191, 0, 120, bytes(payload)))
+
+    def test_drive(self):
+        self.start("diagnostics")
+        self.drive()
+        import select
+        self.assertTrue(select.select([self.client.stdout], [], [], 2)[0])
+        row = self.client.stdout.readline().decode()
+        for label in ["left,3", "23.75,-1.5,NA", "ENCODER_FAILED", "NO_RESPONSE", "UNBALANCED_PHASES"]:
+            self.assertIn(label, row)
+
+    def clear(self, armed=False, ready=True):
+        self.start("clear-errors", "--both-idle")
+        self.send(self.encoder.heartbeat_encode(mav.MAV_TYPE_GROUND_ROVER,
+                  mav.MAV_AUTOPILOT_PX4, 128 if armed else 0, 0, mav.MAV_STATE_STANDBY))
+        self.drive(ready=ready)
+
+    def test_clear(self):
+        self.clear()
+        msg = self.response()
+        self.assertEqual(msg.payload_length, 14)
+        self.assertEqual(struct.unpack("<4sQBB", bytes(msg.payload[:14])), (b"RCL1", 123456, 2, 3))
+        self.drive(123457, 123456, 1, False)
+        self.drive(123458, 123456, 2, False)
+        self.assertEqual(self.client.wait(timeout=2), 0)
+        with self.assertRaises(socket.timeout):
+            self.sock.recv(512)
+
+    def test_no_armed_clear(self):
+        self.clear(armed=True)
+        self.assertNotEqual(self.client.wait(timeout=2), 0)
+        with self.assertRaises(socket.timeout):
+            self.sock.recv(512)
+
+    def test_not_ready(self):
+        self.clear(ready=False)
+        self.assertNotEqual(self.client.wait(timeout=2), 0)
+        with self.assertRaises(socket.timeout):
+            self.sock.recv(512)
+
+    def test_clear_unconfirmed(self):
+        self.clear()
+        self.response()
+        self.drive(123457, 123456, 5, False)
+        self.assertNotEqual(self.client.wait(timeout=2), 0)
+
     def test_preview(self):
         self.start("preview")
         self.client.stdin.write(b"links 3 0 0.5 0 0.5;1 0 0.5 0.25 0.5\n")

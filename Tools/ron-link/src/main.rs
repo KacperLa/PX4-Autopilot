@@ -1,4 +1,5 @@
-//! Dedicated point-to-point Ron companion. No arming, axis or firmware commands.
+//! Dedicated point-to-point Ron companion. No arming, setpoints or firmware commands.
+mod drive;
 use anyhow::{Context, Result, bail, ensure};
 use mavlink::{MavConnection, MavHeader, MavlinkVersion, common::*};
 use std::{
@@ -92,7 +93,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     ensure!(
         args.len() >= 3,
-        "ron-link LINK monitor|preview|apply|set NAME VALUE"
+        "ron-link LINK monitor|diagnostics|preview|apply|set NAME VALUE|clear-errors --both-idle"
     );
     let id: u8 = std::env::var("RON_SYSID")
         .unwrap_or_else(|_| "1".into())
@@ -101,7 +102,8 @@ fn main() -> Result<()> {
     let action = args[2].as_str();
     let setting = match (action, args.len()) {
         ("set", 5) => Some(tuning(&args[3], &args[4], id)?),
-        ("monitor" | "preview" | "apply", 3) => None,
+        ("monitor" | "diagnostics" | "preview" | "apply", 3) => None,
+        ("clear-errors", 4) if args[3] == "--both-idle" => None,
         _ => bail!("invalid arguments"),
     };
     let mut link = mavlink::connect::<MavMessage>(&args[1])?;
@@ -121,19 +123,26 @@ fn main() -> Result<()> {
             }
         });
     }
+    let clearing = action == "clear-errors";
+    let mut clear_echo = None;
+    let mut last_drive = [0u64; 2];
     let mut disarmed = None;
     let mut sent = false;
     // A bounded one-shot operation must also terminate on a completely silent serial port.
-    if setting.is_some() {
+    if setting.is_some() || clearing {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(8));
-            eprintln!("No confirmed parameter readback. Inspect PX4 before retrying.");
+            eprintln!("No confirmed response. Inspect PX4 before retrying.");
             std::process::exit(2)
         });
     }
-    println!(
-        "stamp_us,accepted_echo_us,dt_us,rejected,state,fault,cg_mode,flags,lean,roll,pitch_rate,yaw_rate,right_tps,left_tps,right_Nm,left_Nm,target_rad,applied_rad"
-    );
+    if clearing || action == "diagnostics" {
+        println!("{}", drive::HEADER);
+    } else {
+        println!(
+            "stamp_us,accepted_echo_us,dt_us,rejected,state,fault,cg_mode,flags,lean,roll,pitch_rate,yaw_rate,right_tps,left_tps,right_Nm,left_Nm,target_rad,applied_rad"
+        );
+    }
     let mut previous = 0;
     loop {
         let (source, msg) = link.recv()?;
@@ -146,8 +155,8 @@ fn main() -> Result<()> {
                     .base_mode
                     .contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED))
                 .then(Instant::now);
-                if setting.is_some() {
-                    ensure!(disarmed.is_some(), "armed heartbeat, aborting tuning");
+                if setting.is_some() || clearing {
+                    ensure!(disarmed.is_some(), "armed heartbeat, aborting request");
                 }
             }
             MavMessage::PARAM_VALUE(p) if sent => {
@@ -163,6 +172,39 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
             }
+            MavMessage::TUNNEL(t)
+                if (clearing || action == "diagnostics")
+                    && t.payload_type == MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
+                    && t.target_system == id
+                    && t.target_component == COMP
+                    && t.payload_length == 120
+                    && &t.payload[..4] == b"ROD1" =>
+            {
+                let r = drive::Report::parse(&t.payload[..120])?;
+                if r.stamp <= last_drive[r.side] {
+                    continue;
+                }
+                last_drive[r.side] = r.stamp;
+                println!("{}", r.csv);
+                if clearing {
+                    if let Some(echo) = clear_echo {
+                        if r.echo == echo {
+                            match r.result {
+                                1 => continue,
+                                2 => {
+                                    eprintln!("PX4 observed two healthy idle axes after clear");
+                                    return Ok(());
+                                }
+                                v => bail!("clear failed or unconfirmed, result {v}"),
+                            }
+                        }
+                    } else if disarmed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+                        link.send(&header, &r.clear(id)?)?;
+                        clear_echo = Some(r.stamp);
+                    }
+                }
+            }
+            MavMessage::TUNNEL(_) if clearing || action == "diagnostics" => {}
             MavMessage::TUNNEL(t)
                 if t.payload_type == MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
                     && t.target_system == id
