@@ -1,0 +1,35 @@
+# Each control tick, clocks in microseconds. Torque fields are motor Nm.
+uint64 timestamp
+uint32 interval_us
+uint32 work_us
+uint32 peak_work_us
+uint32 late_ticks
+uint32 attitude_age_us
+uint32 rate_age_us
+uint32 inhibits
+uint32 saturation_ms
+float32 lean
+float32 roll
+float32 pitch_rate
+float32 right_speed
+float32 left_speed
+float32 proportional
+float32 derivative
+float32 velocity
+float32 turn
+float32 reaction
+float32 right_request
+float32 left_request
+float32 right_sent
+float32 left_sent
+float32 speed_sp
+float32 yaw_sp
+float32 payload_kg
+float32 confidence
+float32 cg_velocity
+uint8 phase
+uint8 warnings
+uint8 fault
+uint8 valid
+
+uint8 ORB_QUEUE_LENGTH = 8

@@ -259,6 +259,7 @@ set(msg_files
 	Vtx.msg
 	RonBalanceCg.msg
 	RonBalanceStatus.msg
+	RonBalanceTrace.msg
 	RonDriveStatus.msg
 	RonDriveClear.msg
 	RonBalanceSetpoint.msg

@@ -20,7 +20,10 @@ class Simulation(unittest.TestCase):
             ["target/debug/ron-link", "udpin:%s:%d" % self.addr, *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.stop)
-        self.assertTrue(self.client.stdout.readline().startswith(b"stamp_us"))
+        if args[0] in ("save", "compare", "restore"):
+            self.assertIn(b"ready", self.client.stderr.readline())
+        else:
+            self.assertTrue(self.client.stdout.readline().startswith(b"stamp_us"))
 
     def stop(self):
         self.client.kill()
@@ -30,9 +33,9 @@ class Simulation(unittest.TestCase):
         self.sock.sendto(message.pack(self.encoder), self.addr)
         self.encoder.seq += 1
 
-    def status(self, mode=1):
-        payload = struct.pack("<4sQQIIBBBB10f", b"RBS1", 123456, 0, 4000, 0,
-                              0, 0, mode, 1, *([0.] * 10))
+    def status(self, mode=1, stamp=123456, flags=1):
+        payload = struct.pack("<4sQQIIBBBB10f", b"RBS1", stamp, 0, 4000, 0,
+                              0, 0, mode, flags, *([0.] * 10))
         self.send(self.encoder.tunnel_encode(1, 191, 0, len(payload), payload.ljust(128, b"\0")))
 
     def response(self):
@@ -93,6 +96,51 @@ class Simulation(unittest.TestCase):
         self.response()
         self.drive(123457, 123456, 5, False)
         self.assertNotEqual(self.client.wait(timeout=2), 0)
+
+    def test_snapshot(self):
+        self.start("snapshot")
+        for stamp in [1, 2_000_000, 6_000_000]:
+            p = bytearray(128)
+            struct.pack_into("<4sQ", p, 0, b"RBT1", stamp)
+            p[120] = 5 if stamp < 6_000_000 else 6
+            p[122] = 0 if stamp < 6_000_000 else 9
+            self.send(self.encoder.tunnel_encode(1, 191, 0, 124, bytes(p)))
+        self.assertEqual(self.client.wait(timeout=2), 0)
+        rows = self.client.stdout.read().splitlines()
+        self.assertEqual(len(rows), 2)
+        self.assertIn(b",fault,0,9,", rows[-1])
+
+    def test_motion_preview(self):
+        import time
+        self.start("preview")
+        self.client.stdin.write(b"motion .125 .5 .25 0 2 1 0 0\n")
+        self.client.stdin.flush()
+        time.sleep(.025)
+        self.status()
+        msg = self.response()
+        self.assertEqual(msg.payload_length, 44)
+        self.assertEqual(struct.unpack("<4sQ8f", bytes(msg.payload[:44])),
+                         (b"RCG2", 123456, .125, .5, .25, 0., 2., 1., 0., 0.))
+
+    def test_profile_save_restore(self):
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(pathlib.Path(folder) / "trial")
+            for action in ("save", "compare", "restore"):
+                self.start(action, path)
+                self.send(self.encoder.heartbeat_encode(mav.MAV_TYPE_GROUND_ROVER,
+                          mav.MAV_AUTOPILOT_PX4, 0, 0, mav.MAV_STATE_STANDBY))
+                for index, value in enumerate([10., 2., .4, 0., 0., .3, 4., 0., .1]):
+                    self.status(stamp=1000+index)
+                    msg = self.response()
+                    self.assertEqual(msg.get_type(), "PARAM_SET" if action == "restore" else "PARAM_REQUEST_READ")
+                    if action == "restore":
+                        self.assertAlmostEqual(msg.param_value, value)
+                    self.send(self.encoder.param_value_encode(msg.param_id.encode(), value,
+                              mav.MAV_PARAM_TYPE_REAL32, 9, index))
+                self.assertEqual(self.client.wait(timeout=2), 0)
+                self.doCleanups()
 
     def test_preview(self):
         self.start("preview")

@@ -1,5 +1,7 @@
 //! Dedicated point-to-point Ron companion. No arming, setpoints or firmware commands.
 mod drive;
+mod profile;
+mod trace;
 use anyhow::{Context, Result, bail, ensure};
 use mavlink::{MavConnection, MavHeader, MavlinkVersion, common::*};
 use std::{
@@ -52,26 +54,56 @@ fn sample(line: &str) -> Result<(f32, f32)> {
     Ok((x, h))
 }
 
-fn correction(id: u8, echo: u64, x: f32, h: f32) -> MavMessage {
+fn input(line: &str) -> Result<Vec<f32>> {
+    if let Some(s) = line.strip_prefix("motion ") {
+        let values = s
+            .split_whitespace()
+            .map(str::parse::<f32>)
+            .collect::<Result<Vec<_>, _>>()?;
+        ensure!(
+            values.len() == 8
+                && values.iter().all(|x| x.is_finite())
+                && values[0].abs() <= 0.5
+                && (0.05..=3.).contains(&values[1])
+                && values[2].abs() <= 2.
+                && values[3].abs() <= 5.
+                && (0.0..=100.).contains(&values[4])
+                && (0.8..=1.).contains(&values[5])
+                && values[6].abs() <= 10.
+                && values[7].abs() <= 2.,
+            "invalid motion sample"
+        );
+        return Ok(values);
+    }
+    let (x, h) = sample(line)?;
+    Ok(vec![x, h])
+}
+
+fn correction(id: u8, echo: u64, values: &[f32]) -> MavMessage {
     let mut t = TUNNEL_DATA {
         target_system: id,
         target_component: 1,
-        payload_length: 20,
+        payload_length: (12 + 4 * values.len()) as u8,
         ..Default::default()
     };
-    t.payload[..4].copy_from_slice(b"RCG1");
+    t.payload[..4].copy_from_slice(if values.len() == 8 { b"RCG2" } else { b"RCG1" });
     t.payload[4..12].copy_from_slice(&echo.to_le_bytes());
-    t.payload[12..16].copy_from_slice(&x.to_le_bytes());
-    t.payload[16..20].copy_from_slice(&h.to_le_bytes());
+    for (chunk, value) in t.payload[12..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(values)
+    {
+        chunk.copy_from_slice(&value.to_le_bytes());
+    }
     MavMessage::TUNNEL(t)
 }
 
 fn tuning(name: &str, value: &str, id: u8) -> Result<PARAM_SET_DATA> {
     let n: f32 = value.parse()?;
     let allowed = match name {
-        "ODRV_BAL_KP" => n > 0. && n <= 1000.,
-        "ODRV_BAL_KD" | "ODRV_BAL_KV" => n > 0. && n <= 100.,
-        "ODRV_BAL_KY" => (0.0..=100.).contains(&n),
+        "ODRV_BAL_KP" => (0.0..=1000.).contains(&n),
+        "ODRV_BAL_KD" | "ODRV_BAL_KV" | "ODRV_BAL_KY" => (0.0..=100.).contains(&n),
         "ODRV_BAL_TRIM" => n.abs() <= 0.15,
         "ODRV_BAL_TILT" => (0.1..=0.35).contains(&n),
         "ODRV_BAL_RATE" => (0.5..=5.).contains(&n),
@@ -93,7 +125,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     ensure!(
         args.len() >= 3,
-        "ron-link LINK monitor|diagnostics|preview|apply|set NAME VALUE|clear-errors --both-idle"
+        "ron-link LINK monitor|diagnostics|preview|apply|set NAME VALUE|clear-errors --both-idle|trace|snapshot|direction right|left|save|compare|restore FILE"
     );
     let id: u8 = std::env::var("RON_SYSID")
         .unwrap_or_else(|_| "1".into())
@@ -102,7 +134,9 @@ fn main() -> Result<()> {
     let action = args[2].as_str();
     let setting = match (action, args.len()) {
         ("set", 5) => Some(tuning(&args[3], &args[4], id)?),
-        ("monitor" | "diagnostics" | "preview" | "apply", 3) => None,
+        ("monitor" | "diagnostics" | "preview" | "apply" | "trace" | "snapshot", 3) => None,
+        ("save" | "restore" | "compare", 4) => None,
+        ("direction", 4) if matches!(args[3].as_str(), "right" | "left") => None,
         ("clear-errors", 4) if args[3] == "--both-idle" => None,
         _ => bail!("invalid arguments"),
     };
@@ -113,12 +147,18 @@ fn main() -> Result<()> {
         component_id: COMP,
         sequence: 0,
     };
+    if matches!(action, "save" | "restore" | "compare") {
+        return profile::run(&link, header, action, &args[3]);
+    }
+    let tracing = matches!(action, "trace" | "snapshot" | "direction");
+    let mut direction = trace::Direction::default();
+    let mut history = std::collections::VecDeque::<(u64, String)>::new();
     let latest = Arc::new(Mutex::new(None));
     let tx = Arc::clone(&latest);
     if matches!(action, "preview" | "apply") {
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
-                let s = line.map_err(anyhow::Error::from).and_then(|v| sample(&v));
+                let s = line.map_err(anyhow::Error::from).and_then(|v| input(&v));
                 *tx.lock().unwrap() = Some((Instant::now(), s));
             }
         });
@@ -136,7 +176,9 @@ fn main() -> Result<()> {
             std::process::exit(2)
         });
     }
-    if clearing || action == "diagnostics" {
+    if tracing {
+        println!("{}", trace::HEADER);
+    } else if clearing || action == "diagnostics" {
         println!("{}", drive::HEADER);
     } else {
         println!(
@@ -150,6 +192,49 @@ fn main() -> Result<()> {
             continue;
         }
         match msg {
+            MavMessage::TUNNEL(t) if tracing => {
+                if t.target_system == id
+                    && t.target_component == COMP
+                    && t.payload_type == MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
+                    && t.payload_length == 124
+                    && &t.payload[..4] == b"RBT1"
+                {
+                    let (stamp, row) = trace::row(&t.payload[..124])?;
+                    if stamp <= previous {
+                        continue;
+                    }
+                    previous = stamp;
+                    if action == "direction" {
+                        println!("{row}");
+                        if direction.check(&t.payload[..124], args[3] == "left")? {
+                            eprintln!(
+                                "{} hand rotation agrees with configured forward encoder sign. Torque polarity remains unverified.",
+                                args[3]
+                            );
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    if action == "trace" {
+                        println!("{row}");
+                        continue;
+                    }
+                    history.push_back((stamp, row));
+                    while history.len() > 256
+                        || history
+                            .front()
+                            .is_some_and(|(when, _)| stamp - when > 5_000_000)
+                    {
+                        history.pop_front();
+                    }
+                    if t.payload[122] != 0 {
+                        for (_, line) in history {
+                            println!("{line}");
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             MavMessage::HEARTBEAT(h) => {
                 disarmed = (!h
                     .base_mode
@@ -253,9 +338,9 @@ fn main() -> Result<()> {
                     let sample = latest.lock().unwrap().take();
                     match sample {
                         Some((arrival, s)) => {
-                            let (x, h) = s?;
+                            let values = s?;
                             if arrival.elapsed() < Duration::from_millis(120) {
-                                link.send(&header, &correction(id, stamp, x, h))?;
+                                link.send(&header, &correction(id, stamp, &values))?;
                             }
                         }
                         None if Arc::strong_count(&latest) == 1 => return Ok(()),

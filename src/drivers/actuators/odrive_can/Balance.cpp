@@ -47,6 +47,8 @@ void ODriveCAN::balance()
 			updateParams();
 			_dwell = {};
 			_cg = {};
+			_guard = {};
+			_shadow = {};
 
 			if (configured_node(0) != right || configured_node(1) != left) {
 				_axes[0] = Axis{};
@@ -59,10 +61,16 @@ void ODriveCAN::balance()
 
 	const bool active = _state == DriverState::Active;
 	const int mode = _param_cg_mode.get();
-	const bool cg_valid = ron::Compensation::configured(mode, _param_cg_max.get(), _param_cg_slew.get(),
+	const auto authority = ron::authority(_param_balance.get(), _param_bal_shdw.get());
+	const bool shadow = disarmed && authority == ron::Authority::Shadow;
+	const bool cg_valid = _cg.limits(_param_cg_lead.get(), _param_cg_ff.get(),
+					_param_ext_v.get(), _param_ext_y.get())
+			      && _param_cg_ff.get() <= _param_max_torque.get() * 0.25f
+			      && _param_ext_v.get() <= _param_speed_limit.get() * 0.5f
+			      && ron::Compensation::configured(mode, _param_cg_max.get(), _param_cg_slew.get(),
 			      _param_cg_tmo.get());
 
-	if (mode == 1 || (active && mode == 2)) {
+	if (cg_valid && (mode == 1 || (active && mode == 2))) {
 		_cg.update(now, mode == 2 ? _active_since : 0, elapsed, mode, _param_cg_max.get(),
 			   _param_cg_slew.get(), _param_cg_tmo.get(), received ? &sample : nullptr);
 
@@ -93,6 +101,16 @@ void ODriveCAN::balance()
 		in.yaw_sp = request.yaw_rate;
 	}
 
+	// Local requests retain priority, including an explicit zero request.
+	if (_cg.current && (shadow || (active && mode == 2))) {
+		in.reaction = _cg.reaction;
+
+		if (shadow || !(request.timestamp > _active_since && ron::fresh(now, request.timestamp, 100000))) {
+			in.speed_sp = _cg.speed;
+			in.yaw_sp = _cg.yaw;
+		}
+	}
+
 	in.kp = _param_kp.get();
 	in.kd = _param_kd.get();
 	in.kv = _param_kv.get();
@@ -106,19 +124,40 @@ void ODriveCAN::balance()
 	in.prev_right = _axes[0].applied_setpoint;
 	in.prev_left = _axes[1].applied_setpoint;
 	in.dt = static_cast<float>(elapsed) * 1e-6f;
-	in.active = active;
-	in.cg = _cg.applied;
+	in.active = active || shadow;
+	in.cg = shadow ? _cg.target : _cg.applied;
+
+	if (shadow) {
+		in.prev_right = _shadow.right;
+		in.prev_left = _shadow.left;
+	}
 	in.tilt = _param_tilt.get();
 	in.rate_limit = _param_rate_limit.get();
 
 	BalanceOutput out{};
-	const bool enabled = _param_balance.get() == 1;
-	const bool configured = enabled && cg_valid && configuration_valid()
+	const bool enabled = authority == ron::Authority::Balance;
+	const int sat_ms = _param_bal_sat.get();
+	const int run_ms = _param_bal_run.get();
+	const bool protections = sat_ms >= 100 && sat_ms <= 2000 && run_ms >= 60 && run_ms <= 500;
+	const bool settings = protections && cg_valid && configuration_valid()
 				&& _param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Torque)
 				&& _param_command_timeout_ms.get() >= 40 && _param_watchdog_ms.get() <= 500
 				&& _param_heartbeat_timeout_ms.get() >= 50 && _param_heartbeat_timeout_ms.get() <= 300
 				&& _param_feedback_timeout_ms.get() >= 20 && _param_feedback_timeout_ms.get() <= 2000;
+	const bool configured = enabled && settings;
 	const bool upright = valid_q && ron_balance_step(&in, &out);
+	const bool evaluated = (active || shadow) && feedback && upright && cg_valid && protections;
+	BalanceTerms terms{};
+	uint32_t warnings{};
+
+	if (evaluated) {
+		warnings = ron_guard(&in, &_guard, &terms, static_cast<uint32_t>(elapsed), sat_ms, run_ms);
+
+	} else {
+		_guard = {};
+	}
+
+	_shadow = (shadow && evaluated) ? out : BalanceOutput{};
 	const auto idle = static_cast<uint8_t>(odrive_can::AxisState::Idle);
 	const bool both_idle = _axes[0].heartbeat.axis_state == idle && _axes[1].heartbeat.axis_state == idle;
 
@@ -153,6 +192,12 @@ void ODriveCAN::balance()
 	} else if (!upright) {
 		enter_fault("tilt, rates, speed or control limits", 5);
 
+	} else if (warnings & 8u) {
+		enter_fault("diverging lean and base speed", 8);
+
+	} else if (warnings & 4u) {
+		enter_fault("sustained balance torque saturation", 9);
+
 	} else if (_state == DriverState::Disarmed && (!_dwell.ready || !both_idle)) {
 		enter_fault("upright dwell or idle axes required", 6);
 
@@ -179,7 +224,7 @@ void ODriveCAN::balance()
 		ron_balance_status_s report{};
 		report.timestamp = now;
 		report.accepted_echo = _cg.accepted;
-		report.interval_us = static_cast<uint32_t>(elapsed);
+		report.interval_us = now == elapsed ? 0 : static_cast<uint32_t>(elapsed);
 		report.rejected = _cg.rejected;
 		report.lean = in.lean;
 		report.roll = in.roll;
@@ -201,6 +246,56 @@ void ODriveCAN::balance()
 		_cg.remember(now);
 		_balance_pub.publish(report);
 	}
+
+	// Shadow requests are observable here only. They never reach drive().
+	ron_balance_trace_s t{};
+	t.timestamp = now;
+	t.interval_us = now == elapsed ? 0 : elapsed;
+	t.attitude_age_us = ron::fresh(now, attitude.timestamp_sample, UINT32_MAX) ?
+			     now - attitude.timestamp_sample : UINT32_MAX;
+	t.rate_age_us = ron::fresh(now, rates.timestamp_sample, UINT32_MAX) ?
+			 now - rates.timestamp_sample : UINT32_MAX;
+	t.lean = in.lean;
+	t.roll = in.roll;
+	t.pitch_rate = in.rate;
+	t.right_speed = in.right * in.right_sign;
+	t.left_speed = in.left * in.left_sign;
+	t.proportional = terms.p;
+	t.derivative = terms.d;
+	t.velocity = terms.v;
+	t.turn = terms.turn;
+	t.reaction = in.reaction;
+	t.right_request = evaluated ? out.right : 0.f;
+	t.left_request = evaluated ? out.left : 0.f;
+	t.right_sent = _axes[0].applied_setpoint;
+	t.left_sent = _axes[1].applied_setpoint;
+	t.speed_sp = in.speed_sp;
+	t.yaw_sp = in.yaw_sp;
+	t.payload_kg = _cg.payload;
+	t.confidence = _cg.confidence;
+	t.cg_velocity = _cg.velocity;
+	t.fault = _fault_id;
+	t.valid = evaluated;
+	t.warnings = warnings;
+	t.saturation_ms = _guard.saturation_us / 1000;
+	t.phase = _state == DriverState::FaultLatched ? 6 : _state == DriverState::Active ? 5 :
+		  _state == DriverState::WaitingForClosedLoop ? 4 : shadow ? 2 : _dwell.ready ? 3 : _saw_disarm ? 1 : 0;
+	t.inhibits = (!enabled ? 1u : 0u) | (!settings ? 2u : 0u) | (!feedback ? 4u : 0u)
+		     | (!valid_q ? 8u : 0u) | (!upright ? 16u : 0u) | (_state == DriverState::Disarmed && !both_idle ? 32u : 0u)
+		     | (!_dwell.ready ? 64u : 0u) | (gate == ron::Gate::Fault ? 128u : 0u)
+		     | (status.nav_state != vehicle_status_s::NAVIGATION_STATE_MANUAL ? 256u : 0u)
+		     | (armed.kill || armed.termination || armed.lockdown || armed.in_esc_calibration_mode || status.failsafe ? 512u : 0u);
+
+	if (armed.kill) { t.inhibits |= 1024u; }
+
+	if (elapsed > 5000 && now != elapsed) { ++_late_ticks; }
+
+	t.late_ticks = _late_ticks;
+	t.work_us = hrt_elapsed_time(&_tick_start);
+	if (t.work_us > _peak_work) { _peak_work = t.work_us; }
+
+	t.peak_work_us = _peak_work;
+	_trace_pub.publish(t);
 }
 
 void ODriveCAN::diagnostics(hrt_abstime now, bool safe)

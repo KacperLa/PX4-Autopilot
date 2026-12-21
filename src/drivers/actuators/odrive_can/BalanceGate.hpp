@@ -8,6 +8,17 @@ namespace ron
 {
 enum class Gate { Disarmed, Wait, Run, Fault };
 
+// Encoded as two independent parameters so a partial update cannot enable
+// output while shadow is selected. Invalid combinations fail closed.
+enum class Authority { Off, Shadow, Balance };
+
+inline Authority authority(int enable, int shadow)
+{
+	if (enable == 1 && shadow == 0) { return Authority::Balance; }
+	if (enable == 0 && shadow == 1) { return Authority::Shadow; }
+	return Authority::Off;
+}
+
 inline bool fresh(uint64_t now, uint64_t stamp, uint64_t age)
 {
 	return stamp != 0 && stamp <= now && now - stamp <= age;

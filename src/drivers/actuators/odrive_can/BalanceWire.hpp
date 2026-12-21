@@ -21,13 +21,26 @@ inline bool addressed(bool telem1, unsigned system, unsigned component, unsigned
 template<class Sample>
 bool decode(const uint8_t *p, unsigned length, Sample &s)
 {
-	if (length != 20 || memcmp(p, "RCG1", 4) != 0) {
+	const bool extended = length == 44 && memcmp(p, "RCG2", 4) == 0;
+
+	if (!extended && (length != 20 || memcmp(p, "RCG1", 4) != 0)) {
 		return false;
 	}
 
 	memcpy(&s.echo, p + 4, 8);
 	memcpy(&s.forward, p + 12, 4);
 	memcpy(&s.height, p + 16, 4);
+	s.cg_velocity = s.reaction = s.payload_kg = s.speed = s.yaw = 0.f;
+	s.confidence = 1.f;
+
+	if (extended) {
+		memcpy(&s.cg_velocity, p + 20, 4);
+		memcpy(&s.reaction, p + 24, 4);
+		memcpy(&s.payload_kg, p + 28, 4);
+		memcpy(&s.confidence, p + 32, 4);
+		memcpy(&s.speed, p + 36, 4);
+		memcpy(&s.yaw, p + 40, 4);
+	}
 	return true;
 }
 
@@ -48,6 +61,26 @@ void encode(const Status &s, uint8_t *p)
 	static_assert(sizeof(fields) + 32 == StatusLength, "status payload size");
 	memcpy(p + 32, fields, sizeof(fields));
 }
+constexpr unsigned TraceLength = 124;
+template<class T>
+void encode_trace(const T &s, uint8_t *p)
+{
+	memcpy(p, "RBT1", 4);
+	memcpy(p + 4, &s.timestamp, 8);
+	const uint32_t words[] = {s.interval_us, s.work_us, s.peak_work_us, s.late_ticks, s.attitude_age_us,
+				  s.rate_age_us, s.inhibits, s.saturation_ms};
+	const float values[] = {s.lean, s.roll, s.pitch_rate, s.right_speed, s.left_speed, s.proportional,
+				s.derivative, s.velocity, s.turn, s.reaction, s.right_request, s.left_request,
+				s.right_sent, s.left_sent, s.speed_sp, s.yaw_sp, s.payload_kg, s.confidence, s.cg_velocity};
+	static_assert(12 + sizeof(words) + sizeof(values) + 4 == TraceLength, "trace payload");
+	memcpy(p + 12, words, sizeof(words));
+	memcpy(p + 44, values, sizeof(values));
+	p[120] = s.phase;
+	p[121] = s.warnings;
+	p[122] = s.fault;
+	p[123] = s.valid;
+}
+
 constexpr unsigned DriveLength = 120;
 
 template<class Status>

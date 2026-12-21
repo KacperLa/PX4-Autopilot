@@ -36,6 +36,7 @@
 #include "CANSimple.hpp"
 #ifdef RON_BALANCE
 #include "Balance.hpp"
+#include <uORB/topics/ron_balance_trace.h>
 #include "DriveDiagnostics.hpp"
 #include <uORB/topics/ron_drive_status.h>
 #include <uORB/topics/ron_drive_clear.h>
@@ -115,6 +116,11 @@ private:
 	DriverState _reported_state{DriverState::Disarmed};
 	ron::Dwell _dwell{};
 	ron::Compensation _cg{};
+	BalanceGuard _guard{};
+	BalanceOutput _shadow{};
+	uORB::Publication<ron_balance_trace_s> _trace_pub{ORB_ID(ron_balance_trace)};
+	uint32_t _peak_work{}, _late_ticks{};
+	hrt_abstime _tick_start{};
 	uORB::Subscription _cg_sub{ORB_ID(ron_balance_cg)};
 	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
 	hrt_abstime _last_feedback{0};
@@ -164,6 +170,13 @@ private:
 	char _fault_reason[64]{"none"};
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::ODRV_BAL_SHDW>) _param_bal_shdw,
+		(ParamInt<px4::params::ODRV_BAL_SAT>) _param_bal_sat,
+		(ParamInt<px4::params::ODRV_BAL_RUN>) _param_bal_run,
+		(ParamFloat<px4::params::ODRV_CG_LEAD>) _param_cg_lead,
+		(ParamFloat<px4::params::ODRV_CG_FF>) _param_cg_ff,
+		(ParamFloat<px4::params::ODRV_EXT_V>) _param_ext_v,
+		(ParamFloat<px4::params::ODRV_EXT_Y>) _param_ext_y,
 		(ParamInt<px4::params::ODRV_CG_MODE>) _param_cg_mode,
 		(ParamFloat<px4::params::ODRV_CG_MAX>) _param_cg_max,
 		(ParamFloat<px4::params::ODRV_CG_SLEW>) _param_cg_slew,

@@ -7,6 +7,9 @@ mass distribution, estimator latency and control gains require bench validation.
 This code has no hardware qualification. Never rely on the robot staying upright
 after loss of torque. Use a mechanical restraint and independent power cutoff.
 
+See [Commissioning](COMMISSIONING.md) for shadow mode, real-time tracing,
+profiles, fault capture, extra guards and RCG2.
+
 ## Build and offline checks
 
 Run from the PX4 root with PX4's NuttX build dependencies and a recent stable
@@ -53,9 +56,9 @@ state feedback with no position integral. Wheel drift remains possible.
   convert to motor coordinates. Commands are motor Nm.
 * An optional local ron_balance_setpoint carries speed_turns_s and yaw_rate.
   A missing, pre-arm or older than 100 ms request yields zero references.
-  There is no MAVLink bridge or RC mapping for these fields yet. Maintain
+  RCG2 supplies a separately bounded external reference when enabled. Maintain
   zero references during entry. No request is needed for stationary balance.
-  This is a single trusted on-board reference, with no external arbitration.
+  A fresh local reference overrides external speed and yaw, including explicit zeros.
 
 ## Inhibits and measurement plan
 
@@ -132,7 +135,7 @@ even if the controller or the CAN bus fails.
 4. Set LINK to the verified serial connection string, for example
    `serial:/dev/ttyTHSx:57600` with the actual port substituted.
    Run `target/debug/ron-link "$LINK" monitor > trial.csv`. Save the flight
-   log too. The default 10 Hz radio stream undersamples a 250 Hz loop.
+   log too. The requested 10 Hz serial stream undersamples a 250 Hz loop.
    Inspect peak interval and use high-rate instrumentation before drawing
    conclusions about stability or oscillations.
 5. Stop the monitor. While disarmed, use
@@ -175,7 +178,7 @@ The client calculates mass-weighted neutral and current CG vectors, then
 encodes current height times the tangent of their forward angle difference.
 PX4 requests minus atan2(shift, height), so a forward shift asks for a
 backward lean. This quasi-static model assumes a calibrated neutral trim.
-It cannot account for rapid arm acceleration. Joint kinematics, physical
+RCG2 can add externally modeled reaction torque. No inertial model is inferred here. Joint kinematics, physical
 link masses, load estimation and an arm-motion interlock remain external.
 Do not stream recorded or stale inputs. The client measures time from line
 receipt, not sensor acquisition. Supply current estimates only and stop
@@ -194,6 +197,7 @@ after the tag. RCG1 in reverse uses <4sQff> with status timestamp in
 microseconds, equivalent forward shift and height. Both share the PX4
 system ID. The receiver accepts this channel only on TELEM1.
 Status states 0–3 mean disarmed, waiting for both axes, active and fault.
+New codes 8 and 9 cover base divergence and sustained common torque saturation.
 Fault codes 1–7 cover commander, configuration, feedback/timing, attitude,
 control envelope, startup qualification and drive/CAN failures respectively.
 Flag bits 1, 2, 4, 8 and 16 indicate feedback and quaternion validity,
@@ -211,7 +215,7 @@ target/debug/ron-link "$LINK" diagnostics | tee "drives-$(date +%Y%m%d-%H%M%S).c
 ```
 
 Each row identifies one wheel and CAN node. PX4 alternates right and left
-at up to five reports per second total. Times are microseconds since PX4
+with trace data sharing the serial budget. Rates can fall under load. Times are microseconds since PX4
 boot. Age fields use milliseconds. NA means missing, stale or unsupported.
 If rows stop, the connection is unknown. Do not assume a healthy drive.
 State 1 is idle and 8 is closed loop. Flags identify the affected subsystem

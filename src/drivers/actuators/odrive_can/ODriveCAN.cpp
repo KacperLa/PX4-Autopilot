@@ -594,6 +594,9 @@ void ODriveCAN::Run()
 		}
 	}
 
+#ifdef RON_BALANCE
+	_tick_start = hrt_absolute_time();
+#endif
 	receive_frames();
 	const hrt_abstime now = hrt_absolute_time();
 #ifdef RON_BALANCE

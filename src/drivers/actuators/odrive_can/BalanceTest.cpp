@@ -100,6 +100,7 @@ struct Sample {
 	uint64_t echo;
 	float forward;
 	float height;
+	float cg_velocity{}, reaction{}, payload_kg{}, confidence{1.f}, speed{}, yaw{};
 };
 
 TEST(ArmCompensation, RejectsWrongRouteAndMalformedPackets)
@@ -261,4 +262,109 @@ TEST(DriveDiagnostics, ClearTimeoutAndEncoding)
 	EXPECT_EQ(g.result, 5);
 	p[12] = 3;
 	EXPECT_FALSE(ron::decode_clear(p, 14, r));
+}
+
+TEST(RobotGuard, CommonSaturationNotSteering)
+{
+	BalanceInput in{};
+	BalanceGuard g{};
+	BalanceTerms t{};
+	in.kp = 12.f;
+	in.limit = 1.f;
+	in.lean = .1f;
+	for (unsigned n = 1; n < 25; ++n) {
+		EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 100, 100), 1u);
+	}
+	EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 100, 100), 5u);
+	in.lean = 0.f;
+	in.ky = 2.f;
+	in.yaw_sp = 1.f;
+	EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 100, 100), 0u);
+	EXPECT_EQ(g.saturation_us, 0u);
+	EXPECT_FLOAT_EQ(t.turn, 2.f);
+}
+
+TEST(RobotGuard, DivergenceAndOscillation)
+{
+	BalanceInput in{};
+	BalanceGuard g{};
+	BalanceTerms t{};
+	in.right_sign = 1;
+	in.left_sign = -1;
+	in.limit = 2.f;
+	in.speed_limit = 4.f;
+	in.rate = .5f;
+	for (int n = 0; n < 25; ++n) {
+		in.lean = .05f + n * .002f;
+		in.right = 2.f + n * .03f;
+		in.left = -in.right;
+		EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 500, 100), n == 24 ? 8u : 0u);
+	}
+	in.rate = 0.f;
+	for (int n = 0; n < 100; ++n) {
+		EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 500, 100), 0u);
+	}
+	for (int n = 0; n < 5; ++n) {
+		in.lean = -in.lean;
+		ron_guard(&in, &g, &t, 4000, 500, 100);
+	}
+	EXPECT_EQ(ron_guard(&in, &g, &t, 4000, 500, 100), 2u);
+}
+
+TEST(ArmCompensation, ExtendedBoundsConfidenceAndTimeout)
+{
+	ron::Compensation cg{};
+	Sample s{now, now-1, 0.f, .5f};
+	s.speed = 1.f;
+	s.cg_velocity = .2f;
+	s.payload_kg = 1.f;
+	s.reaction = .1f;
+	cg.remember(s.echo);
+	cg.update(now, 0, 4000, 2, .05f, .1f, 200, &s);
+	EXPECT_FALSE(cg.current);
+	ASSERT_TRUE(cg.limits(.05f, .1f, 1.f, 1.f));
+	s.confidence = .5f;
+	cg.update(now, 0, 4000, 2, .05f, .1f, 200, &s);
+	EXPECT_FALSE(cg.current);
+	s.confidence = 1.f;
+	cg.update(now, 0, 4000, 2, .05f, .1f, 200, &s);
+	EXPECT_TRUE(cg.current);
+	EXPECT_LT(cg.target, 0.f);
+	EXPECT_FLOAT_EQ(cg.reaction, .1f);
+	cg.update(now+201000, 0, 4000, 2, .05f, .1f, 200, &s);
+	EXPECT_FALSE(cg.current);
+	EXPECT_EQ(cg.speed, 0.f);
+	EXPECT_EQ(cg.reaction, 0.f);
+}
+
+TEST(BalanceGate, ShadowAndAuthorityAreExclusive)
+{
+	for (int enable : {-1, 0, 1, 2}) {
+		for (int shadow : {-1, 0, 1, 2}) {
+			const auto a = ron::authority(enable, shadow);
+			EXPECT_EQ(a == ron::Authority::Balance, enable == 1 && shadow == 0);
+			EXPECT_EQ(a == ron::Authority::Shadow, enable == 0 && shadow == 1);
+		}
+	}
+}
+
+TEST(ArmCompensation, ExtendedWireCompatibility)
+{
+	uint8_t p[44] = {'R','C','G','2',1};
+	const float fields[] = {.1f,.5f,.2f,-.01f,1.2f,.95f,.3f,-.25f};
+	memcpy(p+12, fields, sizeof(fields));
+	Sample s{};
+	EXPECT_FALSE(ron::decode(p, 43, s));
+	ASSERT_TRUE(ron::decode(p, 44, s));
+	EXPECT_FLOAT_EQ(s.cg_velocity,.2f);
+	EXPECT_FLOAT_EQ(s.reaction,-.01f);
+	EXPECT_FLOAT_EQ(s.payload_kg,1.2f);
+	EXPECT_FLOAT_EQ(s.confidence,.95f);
+	EXPECT_FLOAT_EQ(s.speed,.3f);
+	EXPECT_FLOAT_EQ(s.yaw,-.25f);
+	p[3]='1';
+	ASSERT_TRUE(ron::decode(p,20,s));
+	EXPECT_FLOAT_EQ(s.reaction,0.f);
+	EXPECT_FLOAT_EQ(s.speed,0.f);
+	EXPECT_FLOAT_EQ(s.confidence,1.f);
 }

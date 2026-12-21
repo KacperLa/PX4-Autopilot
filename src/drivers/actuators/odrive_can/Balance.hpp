@@ -20,8 +20,17 @@ struct BalanceInput {
 	int32_t right_sign, left_sign;
 	float prev_right, prev_left, dt;
 	uint32_t active;
-	float tilt, rate_limit, roll_rate, cg;
+	float tilt, rate_limit, roll_rate, cg, reaction;
 };
 struct BalanceOutput { float right, left; };
-static_assert(sizeof(BalanceInput) == 104 && sizeof(BalanceOutput) == 8, "balance ABI");
+static_assert(sizeof(BalanceInput) == 108 && sizeof(BalanceOutput) == 8, "balance ABI");
 extern "C" int32_t ron_balance_step(const BalanceInput *, BalanceOutput *);
+
+struct BalanceTerms { float p, d, v, turn; };
+struct BalanceGuard {
+	uint32_t saturation_us, divergence_us, crossing_us, crossings;
+	int32_t side;
+	float start_speed, start_lean;
+};
+static_assert(sizeof(BalanceGuard) == 28 && sizeof(BalanceTerms) == 16, "guard ABI");
+extern "C" uint32_t ron_guard(const BalanceInput *, BalanceGuard *, BalanceTerms *, uint32_t, uint32_t, uint32_t);

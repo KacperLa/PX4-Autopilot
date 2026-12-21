@@ -1,4 +1,5 @@
 #pragma once
+#include <uORB/topics/ron_balance_trace.h>
 #include <uORB/topics/ron_drive_status.h>
 
 #include <uORB/topics/ron_balance_status.h>
@@ -23,6 +24,8 @@ private:
 
 	uORB::Subscription _drive{ORB_ID(ron_drive_status)};
 	unsigned _side{0};
+	bool _trace_next{false};
+	uORB::Subscription _trace{ORB_ID(ron_balance_trace)};
 
 	bool send() override
 	{
@@ -42,11 +45,24 @@ private:
 		ron_drive_status_s drive{};
 
 		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
-		    && _drive.update(&drive)) {
+		    && (!_trace_next || !_trace.updated()) && _drive.update(&drive)) {
+			_trace_next = true;
 			packet.payload_length = ron::DriveLength;
 			ron::encode_drive(drive, _side, packet.payload);
 			_side ^= 1;
 			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+		}
+
+		if (_trace_next && packet.payload_length == ron::StatusLength
+		    && _mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES) {
+			ron_balance_trace_s trace{};
+
+			if (_trace.copy(&trace)) {
+				packet.payload_length = ron::TraceLength;
+				ron::encode_trace(trace, packet.payload);
+				mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+				_trace_next = false;
+			}
 		}
 
 		return true;

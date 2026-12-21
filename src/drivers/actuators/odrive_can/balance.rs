@@ -32,6 +32,7 @@ pub struct Input {
     rate_limit: f32,
     roll_rate: f32,
     cg: f32,
+    reaction: f32,
 }
 
 #[repr(C)]
@@ -81,6 +82,7 @@ fn controller(i: &Input) -> Option<Output> {
             && (0.1..=0.35).contains(&i.tilt)
             && (0.5..=5.).contains(&i.rate_limit)
             && i.cg.abs() <= 0.1
+            && i.reaction.abs() <= i.limit * 0.25
             && i.limit > 0.
             && i.limit <= 100.
             && i.slew > 0.
@@ -129,8 +131,9 @@ fn controller(i: &Input) -> Option<Output> {
     // Positive velocity feedback accelerates the axle under the body to
     // generate a backward lean when moving faster than commanded.
     // Neither dynamic CG nor trim may shift the absolute trip threshold.
-    let common = i.kp * (lean - i.cg) + i.kd * i.rate + i.kv * (speed - i.speed_sp);
-    let turn = i.ky * (i.yaw_sp - i.yaw_rate);
+    let terms = contributions(i, speed);
+    let common = terms.p + terms.d + terms.v + i.reaction;
+    let turn = terms.turn;
     if !common.is_finite() || !turn.is_finite() {
         return None;
     }
@@ -146,6 +149,106 @@ fn controller(i: &Input) -> Option<Output> {
         right: out.right * rs,
         left: out.left * ls,
     })
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Terms {
+    p: f32,
+    d: f32,
+    v: f32,
+    turn: f32,
+}
+
+fn contributions(i: &Input, speed: f32) -> Terms {
+    Terms {
+        p: i.kp * (i.lean - i.trim - i.cg),
+        d: i.kd * i.rate,
+        v: i.kv * (speed - i.speed_sp),
+        turn: i.ky * (i.yaw_sp - i.yaw_rate),
+    }
+}
+
+// These are robot-level observations. The drive owns motor/encoder diagnostics.
+#[repr(C)]
+#[derive(Default)]
+pub struct Guard {
+    saturation_us: u32,
+    divergence_us: u32,
+    crossing_us: u32,
+    crossings: u32,
+    side: i32,
+    start_speed: f32,
+    start_lean: f32,
+}
+
+/// # Safety
+/// PX4 supplies a validated active or shadow sample and exclusive state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ron_guard(
+    i: &Input,
+    g: &mut Guard,
+    terms: &mut Terms,
+    dt_us: u32,
+    sat_ms: u32,
+    run_ms: u32,
+) -> u32 {
+    let speed = 0.5 * (i.right * i.right_sign as f32 + i.left * i.left_sign as f32);
+    *terms = contributions(i, speed);
+    let error = i.lean - i.trim - i.cg;
+    let common = terms.p + terms.d + terms.v + i.reaction;
+    let saturated = common.abs() >= i.limit;
+    g.saturation_us = if saturated {
+        g.saturation_us.saturating_add(dt_us)
+    } else {
+        0
+    };
+    // Look for simultaneous body fall and increasing base speed in that
+    // direction. A high steady speed or commanded turn alone is insufficient.
+    if error.abs() > 0.04
+        && error * i.rate > 0.0
+        && error * speed > 0.0
+        && speed.abs() > i.speed_limit * 0.4
+    {
+        if g.divergence_us == 0 {
+            g.start_speed = speed.abs();
+            g.start_lean = error.abs();
+        }
+        g.divergence_us = g.divergence_us.saturating_add(dt_us);
+    } else {
+        g.divergence_us = 0;
+    }
+    let mut runaway = false;
+    if g.divergence_us >= run_ms.saturating_mul(1000) {
+        runaway =
+            speed.abs() > g.start_speed + i.speed_limit * 0.08 && error.abs() > g.start_lean + 0.02;
+        g.divergence_us = 0;
+    }
+    // Hysteresis and timed reversals. Advisory only, since commanded
+    // direction changes can look like a poorly damped system.
+    g.crossing_us = g.crossing_us.saturating_add(dt_us);
+    if g.crossing_us > 400_000 {
+        g.crossings = 0;
+        g.side = 0;
+    }
+    let side = if error > 0.035 {
+        1
+    } else if error < -0.035 {
+        -1
+    } else {
+        0
+    };
+    if side != 0 && side != g.side {
+        if g.side != 0 {
+            g.crossings = g.crossings.saturating_add(1);
+        }
+        g.side = side;
+        g.crossing_us = 0;
+    }
+    u32::from(saturated)
+        | (u32::from(g.crossings >= 4) << 1)
+        | (u32::from(g.saturation_us >= sat_ms.saturating_mul(1000)) << 2)
+        | (u32::from(runaway) << 3)
 }
 
 /// # Safety

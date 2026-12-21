@@ -273,3 +273,59 @@ parameters:
         default: 500
         min: 250
         max: 2000
+
+      ODRV_BAL_SHDW:
+        description:
+          short: Disarmed shadow calculations with torque disabled
+        type: int32
+        default: 0
+        min: 0
+        max: 1
+
+      ODRV_BAL_SAT:
+        description:
+          short: Common torque saturation trip in milliseconds
+        type: int32
+        default: 500
+        min: 100
+        max: 2000
+
+      ODRV_BAL_RUN:
+        description:
+          short: Diverging lean and speed trip time in milliseconds
+        type: int32
+        default: 160
+        min: 60
+        max: 500
+
+      ODRV_CG_LEAD:
+        description:
+          short: CG velocity prediction horizon in seconds
+        type: float
+        default: 0
+        min: 0
+        max: 0.1
+
+      ODRV_CG_FF:
+        description:
+          short: Reaction feedforward limit per motor in Nm
+        type: float
+        default: 0
+        min: 0
+        max: 5
+
+      ODRV_EXT_V:
+        description:
+          short: External speed limit in motor turns per second
+        type: float
+        default: 0
+        min: 0
+        max: 10
+
+      ODRV_EXT_Y:
+        description:
+          short: External yaw limit in radians per second
+        type: float
+        default: 0
+        min: 0
+        max: 2
