@@ -28,6 +28,10 @@ pub struct Input {
     prev_left: f32,
     dt: f32,
     active: u32,
+    tilt: f32,
+    rate_limit: f32,
+    roll_rate: f32,
+    cg: f32,
 }
 
 #[repr(C)]
@@ -70,7 +74,13 @@ fn controller(i: &Input) -> Option<Output> {
             && i.kd > 0.
             && i.kv > 0.
             && i.ky >= 0.
-            && i.ky.is_finite()
+            && i.kp <= 1000.
+            && i.kd <= 100.
+            && i.kv <= 100.
+            && i.ky <= 100.
+            && (0.1..=0.35).contains(&i.tilt)
+            && (0.5..=5.).contains(&i.rate_limit)
+            && i.cg.abs() <= 0.1
             && i.limit > 0.
             && i.limit <= 100.
             && i.slew > 0.
@@ -90,12 +100,14 @@ fn controller(i: &Input) -> Option<Output> {
     let ls = i.left_sign as f32;
     let lean = i.lean - i.trim;
     let starting = i.active == 0;
-    let tilt_limit = if starting { 0.08 } else { 0.35 };
-    if !(lean.abs() <= tilt_limit
-        && i.roll.abs() <= tilt_limit
+    let tilt_limit = if starting { 0.08 } else { i.tilt };
+    if !(lean.abs() < tilt_limit
+        && i.lean.abs() < i.tilt
+        && i.roll.abs() < tilt_limit
         && i.right.abs() < i.speed_limit
         && i.left.abs() < i.speed_limit
-        && i.rate.abs() < 5.
+        && i.rate.abs() < i.rate_limit
+        && i.roll_rate.abs() < i.rate_limit
         && i.yaw_rate.abs() < 6.
         && i.speed_sp.abs() <= i.speed_limit * 0.5
         && i.yaw_sp.abs() <= 2.)
@@ -105,6 +117,7 @@ fn controller(i: &Input) -> Option<Output> {
     if starting
         && (i.right.abs() > 0.1
             || i.left.abs() > 0.1
+            || i.roll_rate.abs() > 0.25
             || i.rate.abs() > 0.25
             || i.yaw_rate.abs() > 0.25
             || i.speed_sp != 0.
@@ -115,7 +128,8 @@ fn controller(i: &Input) -> Option<Output> {
     let speed = 0.5 * (i.right * rs + i.left * ls);
     // Positive velocity feedback accelerates the axle under the body to
     // generate a backward lean when moving faster than commanded.
-    let common = i.kp * lean + i.kd * i.rate + i.kv * (speed - i.speed_sp);
+    // Neither dynamic CG nor trim may shift the absolute trip threshold.
+    let common = i.kp * (lean - i.cg) + i.kd * i.rate + i.kv * (speed - i.speed_sp);
     let turn = i.ky * (i.yaw_sp - i.yaw_rate);
     if !common.is_finite() || !turn.is_finite() {
         return None;
@@ -152,6 +166,8 @@ mod tests {
     use super::*;
     fn sample() -> Input {
         Input {
+            tilt: 0.35,
+            rate_limit: 5.,
             kp: 12.,
             kd: 2.,
             kv: 0.4,
@@ -287,5 +303,43 @@ mod tests {
             i.prev_left = out.left;
         }
         assert!(i.lean.abs() < 0.001 && i.right.abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod physical_tests {
+    use super::*;
+    #[test]
+    fn compensation_cannot_move_tip_limit() {
+        let i = Input {
+            kp: 10.,
+            kd: 1.,
+            kv: 1.,
+            tilt: 0.30,
+            rate_limit: 4.,
+            limit: 2.,
+            speed_limit: 4.,
+            dt: 0.004,
+            slew: 500.,
+            right_sign: 1,
+            left_sign: 1,
+            active: 1,
+            trim: 0.06,
+            cg: 0.08,
+            lean: 0.14,
+            ..Input::default()
+        };
+        assert!(controller(&i).unwrap().right.abs() < 1e-5);
+        for bad in [
+            Input { lean: 0.30, ..i },
+            Input { lean: -0.25, ..i },
+            Input { roll_rate: 4., ..i },
+            Input { cg: f32::NAN, ..i },
+            Input { tilt: 0.4, ..i },
+            Input { cg: 0.11, ..i },
+            Input { kp: 1001., ..i },
+        ] {
+            assert!(controller(&bad).is_none());
+        }
     }
 }

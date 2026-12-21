@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdint>
 #ifdef RON_BALANCE
+#include "BalanceCg.hpp"
+#include <uORB/topics/ron_balance_status.h>
+#include <uORB/topics/ron_balance_cg.h>
 #include <uORB/topics/actuator_armed.h>
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/vehicle_attitude.h>
@@ -17,7 +20,8 @@ struct BalanceInput {
 	int32_t right_sign, left_sign;
 	float prev_right, prev_left, dt;
 	uint32_t active;
+	float tilt, rate_limit, roll_rate, cg;
 };
 struct BalanceOutput { float right, left; };
-static_assert(sizeof(BalanceInput) == 88 && sizeof(BalanceOutput) == 8, "balance ABI");
+static_assert(sizeof(BalanceInput) == 104 && sizeof(BalanceOutput) == 8, "balance ABI");
 extern "C" int32_t ron_balance_step(const BalanceInput *, BalanceOutput *);

@@ -1,0 +1,5 @@
+# Arm-induced change in the whole sprung body's longitudinal CG vector.
+uint64 timestamp     # PX4 receive time (us)
+uint64 echo          # timestamp of the balance status used for this sample
+float32 forward      # change in forward CG offset from trim posture (m)
+float32 height       # current CG height above axle (m)

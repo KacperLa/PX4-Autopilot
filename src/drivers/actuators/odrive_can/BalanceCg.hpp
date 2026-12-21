@@ -1,0 +1,109 @@
+#pragma once
+
+#include "BalanceGate.hpp"
+#include <cmath>
+#include <cstring>
+
+namespace ron
+{
+// Bit-level check remains valid with firmware fast-math flags.
+inline bool finite_float(float x)
+{
+	uint32_t bits;
+	memcpy(&bits, &x, sizeof(bits));
+	return (bits & 0x7f800000U) != 0x7f800000U;
+}
+
+struct Compensation {
+	uint64_t echoes[24]{};
+	unsigned cursor{0};
+	uint64_t accepted{0};
+	uint32_t rejected{0};
+	float target{0.f};
+	float applied{0.f};
+	bool current{false};
+
+	void remember(uint64_t stamp)
+	{
+		echoes[cursor++ % 24] = stamp;
+	}
+
+	void reset()
+	{
+		accepted = 0;
+		target = 0.f;
+		applied = 0.f;
+		current = false;
+	}
+
+	static bool configured(int mode, float limit, float slew, int timeout_ms)
+	{
+		return mode == 0 || ((mode == 1 || mode == 2) && finite_float(limit) && limit > 0.f && limit <= 0.1f
+				     && finite_float(slew) && slew >= 0.01f && slew <= 0.5f
+				     && timeout_ms >= 100 && timeout_ms <= 400);
+	}
+
+	template<class Sample>
+	void update(uint64_t now, uint64_t since, uint64_t dt_us, int mode, float limit, float slew,
+		    int timeout_ms, const Sample *sample)
+	{
+		if (!mode || !configured(mode, limit, slew, timeout_ms)) {
+			reset();
+			return;
+		}
+
+		const uint64_t ttl = static_cast<uint64_t>(timeout_ms) * 1000;
+
+		if (sample) {
+			const auto &s = *sample;
+			bool issued = false;
+
+			for (auto stamp : echoes) {
+				issued |= stamp == s.echo;
+			}
+
+			if (issued && s.echo > since && s.echo > accepted && fresh(now, s.echo, ttl)
+			    && s.timestamp >= s.echo && s.timestamp <= now
+			    && finite_float(s.forward) && finite_float(s.height)
+			    && fabsf(s.forward) <= 0.5f && s.height >= 0.05f && s.height <= 3.f) {
+				// Moving mass forward requires the body to lean backward.
+				target = fmaxf(-limit, fminf(limit, -atan2f(s.forward, s.height)));
+				accepted = s.echo;
+
+			} else {
+				++rejected;
+			}
+		}
+
+		current = accepted > since && fresh(now, accepted, ttl);
+
+		if (!current) {
+			target = 0.f;
+		}
+
+		const float step = slew * static_cast<float>(dt_us > 12000 ? 12000 : dt_us) * 1.e-6f;
+		applied = mode == 2 ? applied + fmaxf(-step, fminf(step, target - applied)) : 0.f;
+	}
+};
+
+struct Dwell {
+	uint64_t start{0};
+	bool ready{false};
+
+	bool update(uint64_t now, bool steady, int milliseconds)
+	{
+		if (!steady || milliseconds < 250 || milliseconds > 2000) {
+			start = 0;
+			ready = false;
+
+		} else if (start == 0) {
+			start = now;
+
+		} else {
+			ready = now - start >= static_cast<uint64_t>(milliseconds) * 1000;
+		}
+
+		return ready;
+	}
+};
+} // namespace ron

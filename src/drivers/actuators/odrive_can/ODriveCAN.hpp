@@ -99,7 +99,13 @@ private:
 	uORB::Subscription _request_sub{ORB_ID(ron_balance_setpoint)};
 	hrt_abstime _balance_tick{0};
 	hrt_abstime _peak_interval{0};
-	hrt_abstime _armed_since{0};
+	hrt_abstime _active_since{0};
+	hrt_abstime _last_report{0};
+	DriverState _reported_state{DriverState::Disarmed};
+	ron::Dwell _dwell{};
+	ron::Compensation _cg{};
+	uORB::Subscription _cg_sub{ORB_ID(ron_balance_cg)};
+	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
 	hrt_abstime _last_feedback{0};
 	uint8_t _reset_counter{0};
 	bool _saw_disarm{false};
@@ -114,7 +120,7 @@ private:
 	bool axes_ready(hrt_abstime now) const;
 	bool axes_closed_loop(hrt_abstime now) const;
 	bool configuration_valid() const;
-	void enter_fault(const char *reason);
+	void enter_fault(const char *reason, uint8_t code = 7);
 	void publish_feedback(hrt_abstime now);
 	void publish_esc_status(hrt_abstime now);
 	void publish_battery(hrt_abstime now);
@@ -143,9 +149,17 @@ private:
 	int _last_tx_errno{0};
 	ssize_t _last_write_result{0};
 	uint32_t _can_baud{0};
+	uint8_t _fault_id{0};
 	char _fault_reason[64]{"none"};
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::ODRV_CG_MODE>) _param_cg_mode,
+		(ParamFloat<px4::params::ODRV_CG_MAX>) _param_cg_max,
+		(ParamFloat<px4::params::ODRV_CG_SLEW>) _param_cg_slew,
+		(ParamInt<px4::params::ODRV_CG_TMO>) _param_cg_tmo,
+		(ParamFloat<px4::params::ODRV_BAL_TILT>) _param_tilt,
+		(ParamFloat<px4::params::ODRV_BAL_RATE>) _param_rate_limit,
+		(ParamInt<px4::params::ODRV_BAL_DWELL>) _param_dwell,
 		(ParamInt<px4::params::ODRV_BAL_EN>) _param_balance,
 		(ParamFloat<px4::params::ODRV_BAL_KP>) _param_kp,
 		(ParamFloat<px4::params::ODRV_BAL_KD>) _param_kd,

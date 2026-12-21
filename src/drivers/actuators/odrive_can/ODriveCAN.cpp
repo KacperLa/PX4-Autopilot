@@ -337,9 +337,10 @@ bool ODriveCAN::axes_closed_loop(hrt_abstime now) const
 	return true;
 }
 
-void ODriveCAN::enter_fault(const char *reason)
+void ODriveCAN::enter_fault(const char *reason, uint8_t code)
 {
 	if (_state != DriverState::FaultLatched) {
+		_fault_id = code;
 		strncpy(_fault_reason, reason, sizeof(_fault_reason) - 1);
 		_fault_reason[sizeof(_fault_reason) - 1] = '\0';
 		PX4_ERR("fault latched: %s", _fault_reason);

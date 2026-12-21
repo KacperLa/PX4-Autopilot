@@ -133,6 +133,9 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "streams/TIME_ESTIMATE_TO_TARGET.hpp"
 #pragma GCC diagnostic pop
+#ifdef RON_BALANCE_LINK
+#include "streams/RON_BALANCE.hpp"
+#endif
 #include "streams/TIMESYNC.hpp"
 #include "streams/VFR_HUD.hpp"
 #include "streams/VIBRATION.hpp"
@@ -424,6 +427,9 @@ static constexpr StreamListItem streams_list[] = {
 #if defined(OPTICAL_FLOW_RAD_HPP)
 	create_stream_list_item<MavlinkStreamOpticalFlowRad>(),
 #endif // OPTICAL_FLOW_RAD_HPP
+#ifdef RON_BALANCE_LINK
+	create_stream_list_item<MavlinkStreamRonBalance>(),
+#endif
 #if defined(NAMED_VALUE_FLOAT_HPP)
 	create_stream_list_item<MavlinkStreamNamedValueFloat>(),
 #endif // NAMED_VALUE_FLOAT_HPP
