@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 mavlink = { version = "=0.17.1", default-features = false, features = ["std", "common", "direct-serial", "udp"] }
 anyhow = "1"
+serialport = { version = "=4.10.1", default-features = false }
 
 [lib]
 name = "flight"

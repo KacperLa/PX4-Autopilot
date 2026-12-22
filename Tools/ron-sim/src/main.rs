@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use flight::hil::{Loop, Reply, Sample};
-use mavlink::MavConnection;
-use mavlink::{MavHeader, MavlinkVersion, common::*};
+use mavlink::peek_reader::PeekReader;
+use mavlink::{MavHeader, common::*};
 use std::{
     env,
     ffi::CString,
@@ -18,44 +18,84 @@ unsafe extern "C" {
     fn advance(r: f64, l: f64, reach: f64, push: f64);
     fn scene(v: *mut f64);
 }
-type Link = Arc<dyn mavlink::MavConnection<MavMessage> + Send + Sync>;
+type Link = Box<dyn serialport::SerialPort>;
+
+#[derive(Clone, Copy)]
+struct Arrival {
+    reply: Reply,
+    at: Instant,
+    background: Option<(Instant, u32)>,
+}
 
 struct Board {
     link: Link,
-    rx: mpsc::Receiver<(Reply, Instant)>,
+    seq: u8,
+    rx: mpsc::Receiver<Arrival>,
 }
 impl Board {
     fn open() -> Result<Self> {
-        let mut port = mavlink::connect::<MavMessage>("serial:/dev/ttyTHS3:921600")?;
-        port.set_protocol_version(MavlinkVersion::V2);
-        let link: Link = Arc::new(port);
-        let read = link.clone();
+        let mut link = serialport::new("/dev/ttyTHS3", 921600)
+            .flow_control(serialport::FlowControl::None)
+            .timeout(Duration::from_millis(20))
+            .open()?;
+        // Block only the reader. Keep writes fail-fast if the UART queue is full.
+        let reader = link.try_clone()?;
+        link.set_timeout(Duration::ZERO)?;
         let (tx, rx) = mpsc::sync_channel(8);
-        thread::spawn(move || {
-            while let Ok((h, msg)) = read.recv() {
-                if h.system_id != 1 || h.component_id != 1 {
-                    continue;
-                }
-                if let MavMessage::TUNNEL(t) = msg {
-                    if t.target_system != 254
-                        || t.target_component != 191
-                        || t.payload_length != 40
-                        || &t.payload[..4] != b"RHO1"
-                        || t.payload_type != MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
-                    {
+        thread::Builder::new()
+            .name("hil-rx".into())
+            .spawn(move || {
+                let mut background = None;
+                let mut read = PeekReader::new(std::io::BufReader::new(reader));
+                loop {
+                    let (h, msg) = match mavlink::read_v2_msg::<MavMessage, _>(&mut read) {
+                        Ok(v) => v,
+                        Err(mavlink::error::MessageReadError::Io(e))
+                            if !matches!(
+                                e.kind(),
+                                std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                                    | std::io::ErrorKind::WouldBlock
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(_) => continue,
+                    };
+                    if !matches!(&msg, MavMessage::TUNNEL(_)) {
+                        background = Some((Instant::now(), mavlink::Message::message_id(&msg)));
+                    }
+                    if h.system_id != 1 || h.component_id != 1 {
                         continue;
                     }
-                    // Reply has only floats, integers and bytes, no padding or invalid bit patterns.
-                    let r = unsafe { t.payload.as_ptr().cast::<Reply>().read_unaligned() };
-                    if tx.try_send((r, Instant::now())).is_err() {
-                        break;
+                    if let MavMessage::TUNNEL(t) = msg {
+                        if t.target_system != 254
+                            || t.target_component != 191
+                            || t.payload_length != 40
+                            || &t.payload[..4] != b"RHO1"
+                            || t.payload_type
+                                != MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
+                        {
+                            continue;
+                        }
+                        // Reply has only floats, integers and bytes, no padding or invalid bit patterns.
+                        let r = unsafe { t.payload.as_ptr().cast::<Reply>().read_unaligned() };
+                        if tx
+                            .try_send(Arrival {
+                                reply: r,
+                                at: Instant::now(),
+                                background,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
-            }
-        });
-        Ok(Self { link, rx })
+            })?;
+        Ok(Self { link, rx, seq: 0 })
     }
-    fn send(&self, s: &Sample) -> Result<()> {
+    fn send(&mut self, s: &Sample) -> Result<()> {
         let mut t = TUNNEL_DATA {
             target_system: 1,
             target_component: 1,
@@ -70,14 +110,16 @@ impl Board {
                 52,
             )
         };
-        self.link.send(
-            &MavHeader {
+        mavlink::write_v2_msg(
+            &mut self.link,
+            MavHeader {
                 system_id: 254,
                 component_id: 191,
-                sequence: 0,
+                sequence: self.seq,
             },
             &MavMessage::TUNNEL(t),
         )?;
+        self.seq = self.seq.wrapping_add(1);
         Ok(())
     }
 }
@@ -89,7 +131,7 @@ fn main() -> Result<()> {
     );
     let path = CString::new(env::var("RON_MODEL")?)?;
     ensure!(unsafe { load_plant(path.as_ptr()) } != 0, "wrong Ron model");
-    let board = if mode == "hil" {
+    let mut board = if mode == "hil" {
         Some(Board::open()?)
     } else {
         None
@@ -121,6 +163,7 @@ fn main() -> Result<()> {
         let mut max_response = 0u128;
         let mut requests = Vec::with_capacity(2000);
         let mut trace = Vec::with_capacity(2000);
+        let mut timing = Vec::with_capacity(2000);
         let mut v = [0.; 9];
         let start = Instant::now();
         for n in 0..2000u32 {
@@ -151,8 +194,15 @@ fn main() -> Result<()> {
                 ..Default::default()
             };
             requests.push(Instant::now());
-            if let Some(b) = &board {
+            if let Some(b) = &mut board {
                 b.send(&s)?;
+                let sent = requests[n as usize];
+                timing.push((
+                    sent.duration_since(start)
+                        .as_micros()
+                        .saturating_sub(4000 * n as u128),
+                    sent.elapsed().as_micros(),
+                ));
             }
             for sub in 0..4 {
                 let k = 4 * n + sub;
@@ -165,7 +215,11 @@ fn main() -> Result<()> {
                 loop {
                     let r = if let Some(b) = &board {
                         match b.rx.try_recv() {
-                            Ok((r, at)) => {
+                            Ok(Arrival {
+                                reply: r,
+                                at,
+                                background,
+                            }) => {
                                 ensure!(
                                     r.seq == replies && r.seq <= n,
                                     "wrong HIL sequence {} expected {}",
@@ -179,7 +233,7 @@ fn main() -> Result<()> {
                                 if us > 4000 {
                                     missed += 1
                                 }
-                                trace.push((r, us, k));
+                                trace.push((r, us, background, k));
                                 r
                             }
                             Err(mpsc::TryRecvError::Empty) => break,
@@ -254,7 +308,11 @@ fn main() -> Result<()> {
         }
         if let Some(b) = &board {
             while (replies as usize) < requests.len() {
-                let (r, at) = b.rx.recv_timeout(Duration::from_millis(12))?;
+                let Arrival {
+                    reply: r,
+                    at,
+                    background,
+                } = b.rx.recv_timeout(Duration::from_millis(12))?;
                 ensure!(r.seq == replies, "last HIL packet out of sequence");
                 let us = at
                     .saturating_duration_since(requests[r.seq as usize])
@@ -263,7 +321,7 @@ fn main() -> Result<()> {
                     missed += 1
                 }
                 max_response = max_response.max(us);
-                trace.push((r, us, 4 * requests.len() as u32));
+                trace.push((r, us, background, 4 * requests.len() as u32));
                 replies += 1;
             }
             use std::io::Write;
@@ -273,13 +331,30 @@ fn main() -> Result<()> {
             ))?);
             writeln!(
                 csv,
-                "seq,rx_us,apply_ms,right_nm,left_nm,trip,warnings,p,d,v,turn"
+                "seq,rx_us,apply_ms,right_nm,left_nm,trip,warnings,p,d,v,turn,send_lag_us,write_us,background_id,background_gap_us"
             )?;
-            for (r, us, k) in trace {
+            for (r, us, background, k) in trace {
+                let (id, gap) = background.map_or((-1, -1), |(at, id)| {
+                    let received = requests[r.seq as usize] + Duration::from_micros(us as u64);
+                    (
+                        i64::from(id),
+                        received.saturating_duration_since(at).as_micros() as i64,
+                    )
+                });
                 writeln!(
                     csv,
-                    "{},{us},{k},{},{},{},{},{},{},{},{}",
-                    r.seq, r.right, r.left, r.trip, r.warnings, r.p, r.d, r.v, r.turn
+                    "{},{us},{k},{},{},{},{},{},{},{},{},{},{},{id},{gap}",
+                    r.seq,
+                    r.right,
+                    r.left,
+                    r.trip,
+                    r.warnings,
+                    r.p,
+                    r.d,
+                    r.v,
+                    r.turn,
+                    timing[r.seq as usize].0,
+                    timing[r.seq as usize].1
                 )?;
             }
             csv.flush()?;

@@ -55,6 +55,28 @@ rx_us measures round trip on the Jetson. apply_ms is the first simulation step
 that consumed the reply, with the episode end as a sentinel for trailing replies.
 The standard flight logger is separate from this simulation protocol.
 
+## Measuring UART timing
+
+The dedicated receiver sleeps in a serial read until bytes arrive. Its 20 ms
+idle timeout never blocks physics. Writes use a separate handle with zero
+timeout. The simulator stops if more than three requests are outstanding.
+A single reply above 4 ms is a timing miss and may still be consumed.
+
+- `send_lag_us` measures lateness relative to the scheduled sample start.
+- `write_us` covers packet preparation and submission to the serial driver.
+  Return from write does not indicate that the bytes have left the UART.
+- `rx_us` includes that write and ends at matching reply decode. Add
+  `send_lag_us` to measure from the scheduled start.
+- `background_id` and `background_gap_us` identify the most recent decoded
+  non-TUNNEL MAVLink message and its age at reply decode (-1 if absent).
+  Close timestamps can reflect buffering or scheduling on either end.
+- For consumed replies, subtract `4 * seq` from `apply_ms` to find the
+  simulation delay in milliseconds. Exclude the episode-end sentinel.
+
+Keep comparisons at identical scenario and stream settings. Record timing
+misses separately from lost replies and physics overruns. These measurements
+cover the simulation transport and cannot certify physical motor timing.
+
 ## Limits
 
 The fixture approximates Ron with primitive geometry. Physics uses 1 ms steps,
