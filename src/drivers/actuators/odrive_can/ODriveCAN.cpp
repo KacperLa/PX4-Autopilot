@@ -234,9 +234,12 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 	message.cm_hdr.ch_id = frame.id;
 	message.cm_hdr.ch_dlc = frame.length;
 	message.cm_hdr.ch_rtr = frame.remote_request;
-	memcpy(message.cm_data, frame.data, frame.length);
+	// NuttX parses a write as a stream of frames. RTR carries a requested
+	// DLC in the header but no data bytes, even for an eight-byte reply.
+	const size_t payload = frame.remote_request ? 0 : frame.length;
+	memcpy(message.cm_data, frame.data, payload);
 
-	const size_t length = CAN_MSGLEN(frame.length);
+	const size_t length = CAN_MSGLEN(payload);
 	errno = 0;
 	const ssize_t count = ::write(_fd, &message, length);
 	_last_write_result = count;

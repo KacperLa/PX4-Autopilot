@@ -32,8 +32,11 @@ static int test_open(const char *, int flags) {
 }
 static int test_close(int fd) { assert(fd == 11); ++closes; return 0; }
 static int test_ioctl(int, int, unsigned long) { return -1; }
-static ssize_t test_write(int fd, const void *, size_t n) {
+static ssize_t test_write(int fd, const void *buf, size_t n) {
 	assert(fd == 11 && has_reader);
+	const auto &h = static_cast<const can_msg_s *>(buf)->cm_hdr;
+	assert(n == CAN_MSGLEN(h.ch_rtr ? 0 : h.ch_dlc));
+	if (h.ch_rtr) { assert(h.ch_dlc == 4 || h.ch_dlc == 8); }
 	++writes;
 	return n;
 }
@@ -60,11 +63,15 @@ int main() {
 	for (int i = 0; i < 2; ++i) {
 		assert(driver.open_can());
 		assert(driver.transmit(frame));
+		auto rtr = odrive_can::get_bus_voltage_current(0);
+		assert(driver.transmit(rtr));
+		rtr.length = 8;
+		assert(driver.transmit(rtr));
 		driver.close_can();
 		driver.close_can();
 		assert(!driver.transmit(frame));
 	}
-	assert(opens == 2 && closes == 2 && writes == 2);
+	assert(opens == 2 && closes == 2 && writes == 6);
 }
 CPP
 g++ -std=c++17 -Wall -Wextra -Werror -I. "$work/test.cpp" -o "$work/test"
