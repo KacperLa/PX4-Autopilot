@@ -142,3 +142,35 @@ measurements. This is a math regression. It omits the actual robot dynamics,
 real-time scheduler, electrical drive behavior, full estimator and CAN bus.
 The firmware unit tests separately exercise timing, kill, stale feedback
 and command loss.
+
+## Output logs and isolated direction tests
+
+Use the PX4 high rate logging profile (SDLOG_PROFILE bit 4), keeping the
+default topics. Disarmed bench sessions require logging during disarm,
+for example SDLOG_MODE 2 with an SD card and adequate free space. Check
+logger status and sequence gaps before trusting timing. Custom logger topic
+files can override rates. ron_balance_trace is queued every 4 ms. Compare
+requests with right_queued and left_queued, write_mask, failed_mask, idle_mask,
+tx_errors and encoder ages. Bit zero refers to right, bit one to left.
+The last successfully queued value on each tick is mirrored in
+actuator_outputs_debug (right then left). NaN denotes no accepted write.
+command_mode 1 is motor Nm and 2 is motor turns/s. The legacy sent fields are
+software state only. Queue success does not prove delivery or measured torque.
+
+On the balance build only, a manually selected bench-right or bench-left
+start argument grants a single test window for Motor 1 or Motor 2 respectively.
+No persistent parameter grants this authority. Use only after independent
+review, with the robot restrained, wheels clear, a physical cutoff, verified
+ODrive watchdog and current limits, validated motor configuration and all
+other output devices isolated. A velocity cap does not limit stall torque.
+The driver must be disarmed and balance and shadow both disabled. Requires
+velocity mode, positive velocity/slew limits, valid direction, healthy idle
+axes and fresh feedback. Commander applies standard actuator-test checks.
+Never bypass the safety switch or kill. The window expires after 30 seconds.
+A positive normalized request maps to at most 0.1 motor turns/s, slew at most
+0.5 turns/s². Refresh within ODRV_CMD_TMO (40 to 200 ms) and the request lease.
+The absolute one-second limit includes closed-loop entry. Release, stale data,
+invalid request or other-wheel request stops the session. Stop and restart
+the driver explicitly for another attempt. An accepted MAVLink command alone
+does not demonstrate motion. Check encoder feedback and physical direction.
+Use the separate simulation build first. Bench output remains untested on hardware.

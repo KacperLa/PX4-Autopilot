@@ -33,8 +33,8 @@ target before deployment. No build or test command uploads firmware.
 The dedicated balance build shares the ODrive NuttX configuration. Its CAN
 driver owns both axes in one scheduled PX4 work item. There is no dependency
 on a Jetson control loop. The normal ODrive rover build retains its mixer.
-On the balance target the PX4 output mixer and actuator-test requests have
-no authority over ODrive. Other PX4 output devices must be isolated separately.
+Normal balance operation ignores mixer and actuator-test requests.
+The separate bench session accepts bounded actuator tests only. Other PX4 output devices must be isolated separately.
 
 Balance.cpp samples estimator attitude, body rates and raw encoder feedback.
 The requested interval is 4 ms. The driver publishes ordinary feedback at
@@ -133,7 +133,7 @@ even if the controller or the CAN bus fails.
    ```
 
 4. Set LINK to the verified serial connection string, for example
-   `serial:/dev/ttyTHSx:57600` with the actual port substituted.
+   `serial:/dev/ttyTHS3:921600` on Ron Core.
    Run `target/debug/ron-link "$LINK" monitor > trial.csv`. Save the flight
    log too. The requested 10 Hz serial stream undersamples a 250 Hz loop.
    Inspect peak interval and use high-rate instrumentation before drawing

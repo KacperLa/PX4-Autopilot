@@ -17,7 +17,7 @@ output{font:clamp(14px,2vw,28px) ui-monospace,monospace;display:block;margin-top
 </style>
 <header><b>RON &nbsp; / &nbsp; Balance lab</b><small id=mode>MuJoCo</small><span id=live>Connecting</span></header>
 <section><label id=episode>Simulation</label><h1 id=nameplate>Waiting for state</h1><small id=trip></small></section>
-<small id=note>Drag to orbit · scroll to zoom<br>Model estimates · 1 ms physics<br><span id=delay></span></small>
+<small id=note>Drag to orbit · scroll to zoom<br>Model estimates · 1 ms physics<br><span id=fps></span><br><span id=delay></span></small>
 <div id=tags>● Lean &nbsp; <span style="color:#ffb76a">● Right torque</span> &nbsp; <span style="color:#b8a0fc">● Left torque</span></div>
 <canvas id=chart width=1300 height=120></canvas>
 <footer><div><label>Lean · deg</label><output></output></div><div><label>Travel · m</label><output></output></div><div><label>Right · Nm</label><output></output></div><div><label>Left · Nm</label><output></output></div><div><label>Real time</label><output></output></div></footer>
@@ -58,7 +58,9 @@ canvas.onpointerdown=ev=>canvas.setPointerCapture(ev.pointerId);
 canvas.onpointermove=ev=>{if(canvas.hasPointerCapture(ev.pointerId)){phi-=ev.movementX*.008;e=Math.max(.05,Math.min(1.4,e+ev.movementY*.006))}};
 canvas.onwheel=ev=>dist=T.MathUtils.clamp(dist+ev.deltaY*.001,.8,5);
 const stream=new EventSource('/live');
+let draws=0, updates=0, since=performance.now();
 stream.onmessage=ev=>{
+ updates++;
  const f=JSON.parse(ev.data);received=performance.now();
  if(!data||data.v[7]>f.v[7])history.length=0;
  data=f;
@@ -86,7 +88,14 @@ function draw(){
  const ok=received&&performance.now()-received<500;
  live.textContent=ok?'● Live':'Stream paused';live.style.color=ok?'#61e8bf':'#ff965c';
  if(data){const x=data.v[8],y=data.g[5];camera.position.set(x+dist*Math.cos(phi)*Math.cos(e),y+dist*Math.sin(phi)*Math.cos(e),.23+dist*Math.sin(e));camera.lookAt(x,y,.23)}
- renderer.render(scene,camera);requestAnimationFrame(draw)
+ renderer.render(scene,camera);
+ draws++;
+ const now=performance.now(),elapsed=(now-since)/1000;
+ if(elapsed>=1){
+   el('fps').textContent=Math.round(draws/elapsed)+' render fps · '+Math.round(updates/elapsed)+' poses/s';
+   draws=0;updates=0;since=now;
+ }
+ requestAnimationFrame(draw)
 }
 draw();
 </script></html>

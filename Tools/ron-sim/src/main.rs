@@ -22,7 +22,7 @@ type Link = Arc<dyn mavlink::MavConnection<MavMessage> + Send + Sync>;
 
 struct Board {
     link: Link,
-    rx: mpsc::Receiver<Reply>,
+    rx: mpsc::Receiver<(Reply, Instant)>,
 }
 impl Board {
     fn open() -> Result<Self> {
@@ -47,7 +47,7 @@ impl Board {
                     }
                     // Reply has only floats, integers and bytes, no padding or invalid bit patterns.
                     let r = unsafe { t.payload.as_ptr().cast::<Reply>().read_unaligned() };
-                    if tx.try_send(r).is_err() {
+                    if tx.try_send((r, Instant::now())).is_err() {
                         break;
                     }
                 }
@@ -116,6 +116,11 @@ fn main() -> Result<()> {
         let mut late = 0;
         let mut worst = 0u128;
         let mut trip = 0;
+        let mut replies = 0;
+        let mut missed = 0;
+        let mut max_response = 0u128;
+        let mut requests = Vec::with_capacity(2000);
+        let mut trace = Vec::with_capacity(2000);
         let mut v = [0.; 9];
         let start = Instant::now();
         for n in 0..2000u32 {
@@ -145,32 +150,62 @@ fn main() -> Result<()> {
                 inhibit: u32::from(scenario == "feedback loss" && n == 650),
                 ..Default::default()
             };
-            let mut next = if let Some(b) = &board {
+            requests.push(Instant::now());
+            if let Some(b) = &board {
                 b.send(&s)?;
-                None
-            } else {
-                Some(controller.update(&s))
-            };
-            let mut received = false;
+            }
             for sub in 0..4 {
                 let k = 4 * n + sub;
                 let deadline = start + Duration::from_millis((k + 1) as u64);
-                if let Some(b) = &board {
-                    if next.is_none() && !received {
-                        next = b.rx.try_recv().ok();
-                    }
-                }
-                if let Some(r) = next.take() {
+                let mut next = if board.is_none() && sub == 0 {
+                    Some(controller.update(&s))
+                } else {
+                    None
+                };
+                loop {
+                    let r = if let Some(b) = &board {
+                        match b.rx.try_recv() {
+                            Ok((r, at)) => {
+                                ensure!(
+                                    r.seq == replies && r.seq <= n,
+                                    "wrong HIL sequence {} expected {}",
+                                    r.seq,
+                                    replies
+                                );
+                                let us = at
+                                    .saturating_duration_since(requests[r.seq as usize])
+                                    .as_micros();
+                                max_response = max_response.max(us);
+                                if us > 4000 {
+                                    missed += 1
+                                }
+                                trace.push((r, us, k));
+                                r
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                anyhow::bail!("HIL connection lost")
+                            }
+                        }
+                    } else if let Some(r) = next.take() {
+                        r
+                    } else {
+                        break;
+                    };
                     ensure!(
-                        r.seq == n && r.right.abs() <= 8. && r.left.abs() <= 8.,
-                        "invalid simulation reply"
+                        r.right.abs() <= 8.
+                            && r.left.abs() <= 8.
+                            && (r.trip == 0 || (r.right == 0. && r.left == 0.)),
+                        "invalid simulation torque"
                     );
                     applied = r;
-                    received = true;
-                    if r.trip != 0 {
-                        trip = r.trip;
-                    }
+                    replies += 1;
+                    trip = r.trip;
                 }
+                ensure!(
+                    n + 1 - replies <= 3,
+                    "missing HIL response at {n}, received {replies}"
+                );
                 let push = match scenario {
                     "push" if (2000..2060).contains(&k) => 3.,
                     "tip" if (2000..2180).contains(&k) => 65.,
@@ -188,10 +223,6 @@ fn main() -> Result<()> {
                     thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 }
             }
-            ensure!(
-                received,
-                "missed simulation response at step {n}, stopped without fallback"
-            );
             if let Some(tx) = &viewer {
                 let lag = start
                     .elapsed()
@@ -221,6 +252,39 @@ fn main() -> Result<()> {
                 break;
             }
         }
+        if let Some(b) = &board {
+            while (replies as usize) < requests.len() {
+                let (r, at) = b.rx.recv_timeout(Duration::from_millis(12))?;
+                ensure!(r.seq == replies, "last HIL packet out of sequence");
+                let us = at
+                    .saturating_duration_since(requests[r.seq as usize])
+                    .as_micros();
+                if us > 4000 {
+                    missed += 1
+                }
+                max_response = max_response.max(us);
+                trace.push((r, us, 4 * requests.len() as u32));
+                replies += 1;
+            }
+            use std::io::Write;
+            let mut csv = std::io::BufWriter::new(std::fs::File::create(format!(
+                "target/hil-{}.csv",
+                episode % 6
+            ))?);
+            writeln!(
+                csv,
+                "seq,rx_us,apply_ms,right_nm,left_nm,trip,warnings,p,d,v,turn"
+            )?;
+            for (r, us, k) in trace {
+                writeln!(
+                    csv,
+                    "{},{us},{k},{},{},{},{},{},{},{},{}",
+                    r.seq, r.right, r.left, r.trip, r.warnings, r.p, r.d, r.v, r.turn
+                )?;
+            }
+            csv.flush()?;
+            println!("Pixhawk responses {replies} above_4ms {missed} max_us {max_response}");
+        }
         println!(
             "{scenario} peak={peak:.4} final={:.5} x={:.3} trip={trip} slow_ticks={late} max_lag_us={worst}",
             v[0], v[8]
@@ -239,8 +303,5 @@ fn main() -> Result<()> {
             }
         }
         episode += 1;
-        if board.is_some() {
-            return Ok(());
-        }
     }
 }

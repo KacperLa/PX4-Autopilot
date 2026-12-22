@@ -1,0 +1,66 @@
+# Ron simulation on Jetson
+
+The local and check modes use Rust on the Jetson. Neither opens a serial device.
+The hil mode requires the distinct px4_fmu-v5_ronhil image. Its TELEM1 MAVLink
+receiver runs the shared Rust state feedback, torque mixer, and guard once per
+simulation request. The HIL target excludes the physical ODrive CAN driver.
+Keep real motor power isolated throughout. The Pixhawk stays disarmed. Do not
+connect physical actuators to other outputs. This is a controller HIL test.
+It does not validate the production scheduling, EKF, arming logic, CAN driver,
+ODrive electrical behavior or transport fault handling.
+
+## Reproduce on Ron Core
+
+Run from this directory in the PX4 checkout on the Jetson. The companion uses
+MuJoCo 4.2.0, a C compiler, Rust 2024 and the free-base Ron model. Three.js
+0.160.1 is served locally from the extracted npm package at
+`/opt/px4/ron-sim-cache/package/build/three.module.min.js` (sha256
+`3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6`).
+
+```sh
+source ~/.cargo/env
+export MUJOCO_DIR=/opt/px4/ron-sim-venv/lib/python3.12/site-packages/mujoco
+export RON_MODEL=/opt/px4/ronTheHelper/test/system/assets/humanoid_freebase.xml
+cargo test --locked --release
+cargo run --locked --release -- check
+target/release/ron-sim local
+```
+
+Use one server at a time. The live server is bound to localhost. On the laptop,
+use `ssh -NT -L 127.0.0.1:8876:127.0.0.1:8876 ron-core@192.168.1.247`
+and open http://127.0.0.1:8876/. The viewer is read-only. A paused indicator
+means recent state has stopped arriving. The pose feed is approximately 42 Hz.
+The browser draws independently and the chart shows raw motor signs.
+
+## Moving the control calculation to the Pixhawk
+
+Build `make px4_fmu-v5_ronhil` at the repository root in the PX4 build environment.
+Verify that the ELF has ron_hil_step and no odrive_can_main and that the
+package matches board 50. Use the Ron UART skill for an explicitly authorized
+upload. Keep the original application package and parameters for restoration.
+The application speed is 921600 baud, separate from the bootloader at 115200.
+Verify the installed build, stop any other UART client and local-mode server,
+then run `target/release/ron-sim hil` from this directory. The simulator never
+flashes, arms, starts drives, changes parameters or falls back to local control.
+
+The Jetson sends a MAVLink 2 TUNNEL from 254/191 to 1/1 every 4 ms. The
+little-endian RHI1 request carries a sequence, lean, rates, signed wheel speeds,
+CG offset, speed and yaw references, and an inhibit. A 40-byte RHO1 reply
+echoes the sequence, torques, trip, warnings and four control terms.
+Sequence zero begins an episode. A trip latches zero until the next episode.
+The plant holds the previous torque between replies. Missing, malformed or
+out-of-order replies stop a run. After each completed episode inspect
+`target/hil-0.csv` through `target/hil-5.csv` before the next cycle overwrites them.
+rx_us measures round trip on the Jetson. apply_ms is the first simulation step
+that consumed the reply, with the episode end as a sentinel for trailing replies.
+The standard flight logger is separate from this simulation protocol.
+
+## Limits
+
+The fixture approximates Ron with primitive geometry. Physics uses 1 ms steps,
+implicitfast integration and frictional wheel contact. Torques are ideal joint
+inputs with mirrored left-axis sign. Gains in hil.rs are simulation-only.
+The CG comparison uses simulated ground truth. Feedback loss injects a stop
+flag, not a real dropped CAN frame. The tip test injects an external pitch
+torque. Validate masses, inertia, gearing, friction, motor limits, sensor noise,
+delays and fault behavior before relying on results for the physical robot.
