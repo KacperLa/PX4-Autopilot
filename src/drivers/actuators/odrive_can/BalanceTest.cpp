@@ -436,3 +436,72 @@ TEST(WheelBench, RustLeaseAndCppLayoutAgree)
 	EXPECT_EQ(ron::ron_test_step(&b, 100111, 1, 0, 1), 3u);
 	EXPECT_EQ(b.stop, 1);
 }
+
+#include "Session.hpp"
+
+TEST(Session, NoImplicitHardwareOrParameterEscalation)
+{
+	using ron::Session;
+	char start[] = "start", sim[] = "sim", shadow[] = "shadow", hardware[] = "hardware";
+	char confirm[] = "confirm", typo[] = "confirmed", bench[] = "bench-left";
+	char *args[] = {start, hardware, confirm};
+	EXPECT_EQ(ron::select_session(1, args), Session::Off);
+	EXPECT_EQ(ron::select_session(2, args), Session::Off);
+	EXPECT_EQ(ron::select_session(3, args), Session::Hardware);
+	args[2] = typo;
+	EXPECT_EQ(ron::select_session(3, args), Session::Off);
+	args[1] = bench;
+	EXPECT_EQ(ron::select_session(2, args), Session::Off);
+	args[2] = confirm;
+	EXPECT_EQ(ron::select_session(3, args), Session::Left);
+	args[1] = shadow;
+	EXPECT_EQ(ron::select_session(2, args), Session::Shadow);
+	EXPECT_EQ(ron::select_session(3, args), Session::Off);
+	args[1] = sim;
+	EXPECT_EQ(ron::select_session(2, args), Session::Sim);
+	for (int enabled = -1; enabled <= 2; ++enabled) {
+		for (int preview = -1; preview <= 2; ++preview) {
+			EXPECT_FALSE(ron::can_write(Session::Sim));
+			EXPECT_FALSE(ron::can_write(Session::Shadow));
+			EXPECT_FALSE(ron::can_write(Session::Off));
+			EXPECT_EQ(ron::compatible(Session::Hardware, enabled, preview), enabled == 1 && preview == 0);
+			EXPECT_EQ(ron::compatible(Session::Shadow, enabled, preview), enabled == 0 && preview == 1);
+			EXPECT_EQ(ron::compatible(Session::Right, enabled, preview), enabled == 0 && preview == 0);
+		}
+	}
+}
+
+TEST(Session, RequiresCurrentConsistentDisarm)
+{
+	Armed a;
+	Status s;
+	EXPECT_FALSE(ron::disarmed(now, a, s));
+	s.arming_state = Status::ARMING_STATE_DISARMED;
+	EXPECT_FALSE(ron::disarmed(now, a, s));
+	a.armed = false;
+	EXPECT_TRUE(ron::disarmed(now, a, s));
+	EXPECT_FALSE(ron::disarmed(now + 750001, a, s));
+	for (auto flag : {&Armed::kill, &Armed::lockdown, &Armed::termination, &Armed::in_esc_calibration_mode}) {
+		a.*flag = true;
+		EXPECT_FALSE(ron::disarmed(now, a, s));
+		a.*flag = false;
+	}
+	s.failsafe = true;
+	EXPECT_FALSE(ron::disarmed(now, a, s));
+}
+
+TEST(Session, RequiresExplicitSimulationResetAfterLossOrRestart)
+{
+	ron::SimulationEpoch e;
+	EXPECT_FALSE(e.accept(0, now, true));
+	EXPECT_FALSE(e.accept(1, now, false));
+	EXPECT_TRUE(e.accept(1, now, true));
+	EXPECT_TRUE(e.accept(1, now + 4000, false));
+	EXPECT_FALSE(e.accept(1, now + 105000, false));
+	EXPECT_FALSE(e.accept(1, now + 109000, false));
+	EXPECT_TRUE(e.accept(1, now + 113000, true));
+	EXPECT_FALSE(e.accept(2, now + 117000, false));
+	EXPECT_TRUE(e.accept(2, now + 121000, true));
+	EXPECT_FALSE(e.accept(0, now + 125000, false));
+	EXPECT_FALSE(e.accept(2, now + 129000, false));
+}

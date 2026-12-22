@@ -2477,7 +2477,14 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 		    && _mavlink.get_protocol() == Protocol::SERIAL && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
 			uint32_t input[13], output[10];
 			memcpy(input, mavlink_tunnel.payload, sizeof(input));
+#ifdef RON_UNIFIED
+			const uint32_t generation = ron_sim_generation();
+			if (!_ron_epoch.accept(generation, hrt_absolute_time(), input[1] == 0)) { return; }
+#endif
 			ron_hil_step(_ron_sim_state, input, output);
+#ifdef RON_UNIFIED
+			if (generation != ron_sim_generation()) { return; }
+#endif
 			memset(mavlink_tunnel.payload, 0, sizeof(mavlink_tunnel.payload));
 			memcpy(mavlink_tunnel.payload, output, sizeof(output));
 			mavlink_tunnel.payload_length = sizeof(output);

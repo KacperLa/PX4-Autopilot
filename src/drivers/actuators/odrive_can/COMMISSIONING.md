@@ -1,5 +1,7 @@
 # Ron balance commissioning
 
+For the combined image see [UNIFIED.md](UNIFIED.md). Its session rules supersede the dedicated balance build instructions.
+
 This is experimental firmware for the FMU-v5 balance build. Start with
 [BALANCE.md](BALANCE.md) for setup, frame conventions and recovery.
 All examples assume an isolated TELEM1 link. Run one client at a time

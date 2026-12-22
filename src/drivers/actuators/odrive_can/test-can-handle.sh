@@ -6,7 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "CANSimple.hpp"
+#include "Session.hpp"
 #include <cassert>
+#include <initializer_list>
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
@@ -20,14 +22,15 @@ struct can_msg_s {
 	struct { unsigned ch_id, ch_dlc, ch_rtr; } cm_hdr;
 	uint8_t cm_data[8];
 };
-static int opens, closes, writes;
+static int opens, closes, writes, last_access;
 static bool fail_open, has_reader;
 static int can_devinit() { return 0; }
 static int test_open(const char *, int flags) {
 	assert(flags & O_NONBLOCK);
 	if (fail_open) { return -1; }
 	++opens;
-	has_reader = (flags & O_ACCMODE) == O_RDWR;
+	last_access = flags & O_ACCMODE;
+	has_reader = last_access == O_RDWR;
 	return 11;
 }
 static int test_close(int fd) { assert(fd == 11); ++closes; return 0; }
@@ -41,6 +44,7 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 	return n;
 }
 struct ODriveCAN {
+	ron::Session _session{ron::Session::Hardware};
 	int _fd{-1}, _can_baud{}, _last_tx_errno{}, _tx_error_count{}, _tx_write_error_count{};
 	ssize_t _last_write_result{};
 	bool open_can();
@@ -72,7 +76,27 @@ int main() {
 		assert(!driver.transmit(frame));
 	}
 	assert(opens == 2 && closes == 2 && writes == 6);
+#ifdef RON_UNIFIED
+	for (auto mode : {ron::Session::Sim, ron::Session::Off}) {
+		driver._session = mode;
+		assert(!driver.open_can());
+		assert(opens == 2);
+		driver._fd = 11; // A stale descriptor must never be enough.
+		assert(!driver.transmit(odrive_can::set_input_torque(0, 1.f)));
+		driver._fd = -1;
+	}
+	driver._session = ron::Session::Shadow;
+	assert(driver.open_can() && last_access == O_RDONLY);
+	assert(!driver.transmit(frame));
+	assert(!driver.transmit(odrive_can::set_input_velocity(0, .1f)));
+	assert(!driver.transmit(odrive_can::get_bus_voltage_current(0)));
+	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
+	driver.close_can();
+	assert(writes == 6 && opens == 3 && closes == 3);
+#endif
 }
 CPP
 g++ -std=c++17 -Wall -Wextra -Werror -I. "$work/test.cpp" -o "$work/test"
 "$work/test"
+g++ -std=c++17 -DRON_UNIFIED -Wall -Wextra -Werror -I. "$work/test.cpp" -o "$work/unified"
+"$work/unified"

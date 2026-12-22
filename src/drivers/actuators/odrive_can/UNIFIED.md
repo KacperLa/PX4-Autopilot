@@ -1,0 +1,76 @@
+# Ron unified FMU-v5 image
+
+Build with `make px4_fmu-v5_ron` from the PX4 root. This is a distinct
+package from the dedicated balance and simulation targets. The shared
+image links one copy of the Rust controller, torque mixer and guard.
+The dedicated simulation image remains available for physically isolated
+development. It omits the ODrive driver entirely.
+
+## Session model
+
+Start with the robot supported, motor power physically isolated and the
+Pixhawk disarmed. On the unified target, there is no automatic output
+session, including when the rover startup script requests a bare driver
+start. A saved parameter never selects a session. No generic actuator
+message grants a session either. Verify the installed revision before
+working with it. PX4 shell access is privileged. The literal confirmation
+argument prevents accidental activation, not malicious access. Isolate
+other actuator interfaces separately.
+
+Use `odrive_can status` to inspect the selected session and revoked flag.
+To transition, stop the Jetson simulation or test sender, confirm disarm
+on both Commander topics, stop the module, confirm it exited and start a
+fresh session. The standard stop is always available for shutdown. Never
+stop active balancing as a routine mode switch. Mechanically secure the
+robot and remove motor power first. The old module instance is destroyed.
+The next start requires fresh, mutually consistent disarmed state with
+no kill, lockdown, termination, calibration or failsafe flags.
+
+| Status | Selection on the unified build | Data and authority |
+| --- | --- | --- |
+| 0 | Off | No session. A bare start fails. |
+| 1 | `odrive_can start sim` | MuJoCo inputs over TELEM1, torque replies to the simulator. No CAN open. |
+| 2 | `odrive_can start shadow` | Live sensors and passive wheel feedback. Read-only CAN descriptor, no driver frame writes. |
+| 3 | Hardware | Requires the hardware selector, explicit confirm argument, balance enabled and shadow disabled. Physical output still requires existing arming, preconditions and safety gates. |
+| 4, 5 | Right or left commissioning | Separate one-shot session. Requires the matching bench selector, explicit confirm argument and both balance and shadow off. See COMMISSIONING.md. |
+
+Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
+or heartbeat data prevents a valid shadow calculation. The drive must
+already be idle. Shadow cannot idle it, clear faults or request missing
+telemetry. No active fault clearing is available in the unified build.
+Read-only CAN means no application writes. It does not mean electrical
+listen-only mode at the transceiver. A revoked physical session may keep
+requesting zero and idle until stopped. Treat unacknowledged writes as
+unknown drive state. Retain the independent ODrive watchdog and cutoff.
+
+Simulation and shadow revoke on loss of disarmed authority. After an
+active hardware session returns to disarmed, a fresh session is required.
+Parameter changes cannot switch an existing mode. Recheck the session
+after a fault. The HIL receiver accepts simulation data only while the
+driver grants a nonzero generation. New sessions and gaps over 100 ms
+require step zero. Stale packets cannot seed the next controller state.
+Simulation never automatically switches to a physical mode. The simulator
+exits on missed or invalid replies and never substitutes local control.
+
+## Simulation and acceptance
+
+Use [the Jetson loop](../../../../Tools/ron-sim/README.md) after starting
+the sim session. The MuJoCo gains and sample time remain simulation
+fixtures in hil.rs. No HIL tuning values are copied into physical parameters.
+The same Rust math executes, but HIL bypasses the live estimator,
+work-queue scheduling, production CAN and arming path. Results do not
+qualify the drive for powered operation.
+
+Run `bash test-balance.sh` in this directory with the GTest environment
+in BALANCE.md. It exercises the CAN open/write path under both compile
+variants, session selection, invalid/stale transitions, Rust lease and
+controller behavior, and the production bench method with fake devices.
+Run the MuJoCo check separately. Preserve the two dedicated packages.
+
+Before powered testing, verify the unified image on an isolated bench.
+Check disarmed reboot with no automatic session, repeat simulation and
+link loss, observe no application frames from this driver in sim and
+shadow using an independent CAN monitor, check shadow telemetry and
+command inhibition, then verify shutdown and fresh session requirements.
+Treat every step as unverified until measured. Never qualify real motion
+from a simulated pass.

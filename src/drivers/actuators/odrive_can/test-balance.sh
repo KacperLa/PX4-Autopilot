@@ -7,6 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 rustc --edition 2024 --test -D warnings balance.rs -o "$work/tests"
 "$work/tests"
 rustc --edition 2024 --crate-type lib --emit obj -C panic=abort -O balance.rs -o "$work/controller.o"
+bash test-wheel-bench.sh "$work/controller.o"
 args=()
 if [[ -n ${GTEST_ROOT:-} ]]; then
     args+=("-I$GTEST_ROOT/include" "-L$GTEST_ROOT/lib/$(g++ -dumpmachine)")

@@ -131,7 +131,9 @@ foreach(kind handler stream)
 	configure_file(mavlink_extension_${kind}s.h.in ${CMAKE_CURRENT_BINARY_DIR}/mavlink_extension_${kind}s.h @ONLY)
 endforeach()
 
-if(PX4_BOARD_LABEL STREQUAL "balance" AND PX4_BOARD_MODEL STREQUAL "fmu-v5")
+if(PX4_BOARD_LABEL STREQUAL "ron" AND PX4_BOARD_MODEL STREQUAL "fmu-v5")
+    add_compile_definitions(RON_HIL RON_UNIFIED RON_BALANCE_LINK)
+elseif(PX4_BOARD_LABEL STREQUAL "balance" AND PX4_BOARD_MODEL STREQUAL "fmu-v5")
     add_compile_definitions(RON_BALANCE_LINK)
 endif()
 

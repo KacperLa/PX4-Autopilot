@@ -44,6 +44,24 @@
 
 using namespace time_literals;
 
+#ifdef RON_UNIFIED
+// Single writer on the ODrive work queue, read by the MAVLink receiver.
+// Only a generation token crosses the boundary. No live driver pointer.
+static uint32_t sim_generation;
+static uint32_t next_generation;
+extern "C" uint32_t ron_sim_generation()
+{
+	return __atomic_load_n(&sim_generation, __ATOMIC_ACQUIRE);
+}
+
+bool ODriveCAN::session_disarmed()
+{
+	actuator_armed_s a{};
+	vehicle_status_s s{};
+	return _armed_sub.copy(&a) && _status_sub.copy(&s) && ron::disarmed(hrt_absolute_time(), a, s);
+}
+#endif
+
 extern "C" int can_devinit(void);
 
 ModuleBase::Descriptor ODriveCAN::desc{task_spawn, custom_command, print_usage};
@@ -56,6 +74,9 @@ ODriveCAN::ODriveCAN() :
 
 ODriveCAN::~ODriveCAN()
 {
+#ifdef RON_UNIFIED
+	__atomic_store_n(&sim_generation, 0u, __ATOMIC_RELEASE);
+#endif
 	_mixing_output.unregister();
 	send_zero_and_idle();
 	close_can();
@@ -68,6 +89,16 @@ int ODriveCAN::init()
 	parameter_update_s previous{};
 	_parameter_update_sub.copy(&previous);
 	updateParams();
+#ifdef RON_UNIFIED
+	if (!session_disarmed() || !ron::compatible(_session, _param_balance.get(), _param_bal_shdw.get())) {
+		PX4_ERR("fresh disarm and compatible session parameters required");
+		return PX4_ERROR;
+	}
+	if (_session == ron::Session::Sim) {
+		_generation = ++next_generation;
+		if (!_generation) { _generation = ++next_generation; }
+	}
+#endif
 	ScheduleOnInterval(4000);
 #else
 	updateParams();
@@ -78,6 +109,9 @@ int ODriveCAN::init()
 
 bool ODriveCAN::open_can()
 {
+#ifdef RON_UNIFIED
+	if (_session != ron::Session::Shadow && !ron::can_write(_session)) { return false; }
+#endif
 	if (can_devinit() != PX4_OK && errno != EEXIST) {
 		PX4_ERR("CAN device initialization failed (%d)", errno);
 		return false;
@@ -85,10 +119,15 @@ bool ODriveCAN::open_can()
 
 	// NuttX can_write reads the per-open reader's msgalign. Only opens
 	// with read access initialize that state. Share one handle for RX/TX.
+#ifdef RON_UNIFIED
+	const int access = ron::can_write(_session) ? O_RDWR : O_RDONLY;
+	_fd = ::open("/dev/can0", access | O_NONBLOCK);
+#else
 	_fd = ::open("/dev/can0", O_RDWR | O_NONBLOCK);
+#endif
 
 	if (_fd < 0) {
-		PX4_ERR("opening /dev/can0 for RX/TX failed (%d)", errno);
+		PX4_ERR("opening /dev/can0 failed (%d)", errno);
 		return false;
 	}
 
@@ -230,6 +269,9 @@ void ODriveCAN::publish_battery(hrt_abstime now)
 
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
+#ifdef RON_UNIFIED
+	if (!ron::can_write(_session)) { return false; }
+#endif
 	if (odrive_can::node_id(frame.id) >= 63 || _fd < 0 || frame.id > 0x7ff || frame.length > 8) {
 		return false;
 	}
@@ -288,6 +330,9 @@ bool ODriveCAN::send_setpoints(float right, float left)
 
 bool ODriveCAN::send_zero_and_idle()
 {
+#ifdef RON_UNIFIED
+	if (!ron::can_write(_session)) { return false; }
+#endif
 	if (_fd < 0) {
 		return false;
 	}
@@ -580,6 +625,26 @@ void ODriveCAN::Run()
 		return;
 	}
 
+#ifdef RON_UNIFIED
+	if (_session == ron::Session::Sim) {
+		if (!session_disarmed()) { _revoked = true; }
+		__atomic_store_n(&sim_generation, _revoked ? 0u : _generation, __ATOMIC_RELEASE);
+		return;
+	}
+
+	if (_revoked) {
+		if (ron::can_write(_session) && hrt_elapsed_time(&_last_idle_command) >= IdleRepeatUs) {
+			send_zero_and_idle();
+		}
+		return;
+	}
+
+	if (_fd < 0 && !session_disarmed()) {
+		_revoked = true;
+		return;
+	}
+#endif
+
 	// NuttX file descriptors are task-group local. Open the CAN character
 	// device from the work queue that performs all subsequent I/O.
 	if (_fd < 0) {
@@ -641,6 +706,10 @@ void ODriveCAN::Run()
 int ODriveCAN::print_status()
 {
 	ModuleBase::print_status();
+#ifdef RON_UNIFIED
+	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), (int)_revoked, ron_sim_generation());
+	if (_session == ron::Session::Sim) { return PX4_OK; }
+#endif
 #ifdef RON_BALANCE
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
 #endif
@@ -684,15 +753,27 @@ int ODriveCAN::print_status()
 int ODriveCAN::task_spawn(int argc, char *argv[])
 {
 #ifdef RON_BALANCE
+#ifdef RON_UNIFIED
+	const auto session = ron::select_session(argc, argv);
+	if (session == ron::Session::Off) {
+		print_usage("explicit session required");
+		return PX4_ERROR;
+	}
+	const uint8_t motor = session == ron::Session::Right ? 1 : session == ron::Session::Left ? 2 : 0;
+#else
 	uint8_t motor = 0;
 	if (argc == 2 && !strcmp(argv[1], "bench-right")) { motor = 1; }
 	else if (argc == 2 && !strcmp(argv[1], "bench-left")) { motor = 2; }
 	else if (argc != 1) { return PX4_ERROR; }
 #endif
+#endif
 	auto *instance = new ODriveCAN();
 
 	if (instance) {
 #ifdef RON_BALANCE
+#ifdef RON_UNIFIED
+		instance->_session = session;
+#endif
 		instance->_bench.motor = motor;
 		instance->_bench.opened = hrt_absolute_time();
 #endif
@@ -737,7 +818,11 @@ Communication or health failures latch until PX4 is disarmed. Balance builds req
 start bench-right or bench-left for a one-shot actuator test.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
+#ifdef RON_UNIFIED
+	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "sim | shadow | hardware confirm | bench-right confirm | bench-left confirm");
+#else
 	PRINT_MODULE_USAGE_COMMAND("start");
+#endif
 	PRINT_MODULE_USAGE_DEFAULT_COMMANDS();
 	return PX4_OK;
 }

@@ -27,6 +27,19 @@ void ODriveCAN::balance()
 				    _state == DriverState::FaultLatched);
 	const bool disarmed = gate == ron::Gate::Disarmed;
 
+#ifdef RON_UNIFIED
+	// The only way to change the selected authority is a fresh module instance.
+	if (_session == ron::Session::Shadow && !ron::disarmed(now, armed, status)) {
+		_revoked = true;
+		return;
+	}
+	if (_session == ron::Session::Hardware && disarmed &&
+	    (_state != DriverState::Disarmed || !ron::disarmed(now, armed, status))) {
+		send_zero_and_idle();
+		_revoked = true;
+		return;
+	}
+#endif
 	if (_bench.motor) {
 		// Exclusive volatile session. Never transition into normal drive, even on arm.
 		bench(now, disarmed && ron::test_allowed(armed, status), _detail[0].trip || _detail[1].trip, elapsed);
@@ -73,6 +86,13 @@ void ODriveCAN::balance()
 		}
 	}
 
+#ifdef RON_UNIFIED
+	if (!ron::compatible(_session, _param_balance.get(), _param_bal_shdw.get())) {
+		send_zero_and_idle();
+		_revoked = true;
+		return;
+	}
+#endif
 	const bool active = _state == DriverState::Active;
 	const int mode = _param_cg_mode.get();
 	const auto authority = ron::authority(_param_balance.get(), _param_bal_shdw.get());
@@ -324,7 +344,12 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const uint8_t left = configured_node(1);
 	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
-	const bool ready = safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
+#ifdef RON_UNIFIED
+	const bool query_allowed = ron::can_write(_session);
+#else
+	const bool query_allowed = true;
+#endif
+	const bool ready = query_allowed && safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
 			   && ron::fresh(now, _axes[0].heartbeat_timestamp, hb_timeout * 1000)
 			   && ron::fresh(now, _axes[1].heartbeat_timestamp, hb_timeout * 1000);
 	const bool healthy = _axes[0].heartbeat.healthy() && _axes[1].heartbeat.healthy();
@@ -341,7 +366,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 
 		_clear.sent = hrt_absolute_time();
 
-	} else if (_state == DriverState::Disarmed && valid_nodes && now - _last_detail_request >= 50000
+	} else if (query_allowed && _state == DriverState::Disarmed && valid_nodes && now - _last_detail_request >= 50000
 		   && _axes[0].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && _axes[1].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)

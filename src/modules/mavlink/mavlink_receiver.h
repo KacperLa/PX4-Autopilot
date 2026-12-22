@@ -95,6 +95,9 @@
 #include <uORB/topics/landing_target_pose.h>
 #include <uORB/topics/log_message.h>
 #include <uORB/topics/manual_control_setpoint.h>
+#ifdef RON_UNIFIED
+#include <drivers/actuators/odrive_can/Session.hpp>
+#endif
 #include <uORB/topics/ron_balance_cg.h>
 #include <uORB/topics/ron_drive_clear.h>
 #include <uORB/topics/mavlink_tunnel.h>
@@ -178,6 +181,9 @@ public:
 private:
 #ifdef RON_HIL
 	uint32_t _ron_sim_state[17]{};
+#ifdef RON_UNIFIED
+	ron::SimulationEpoch _ron_epoch{};
+#endif
 #endif
 	static void *start_trampoline(void *context);
 	void run();

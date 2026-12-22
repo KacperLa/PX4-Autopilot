@@ -39,6 +39,9 @@
 #include <uORB/topics/ron_balance_trace.h>
 #include "DriveDiagnostics.hpp"
 #include "WheelJournal.hpp"
+#ifdef RON_UNIFIED
+#include "Session.hpp"
+#endif
 #include <uORB/topics/actuator_outputs.h>
 #include <uORB/topics/actuator_test.h>
 #include <uORB/topics/ron_drive_status.h>
@@ -98,6 +101,12 @@ private:
 
 	bool drive(hrt_abstime now, float right, float left);
 #ifdef RON_BALANCE
+#ifdef RON_UNIFIED
+	ron::Session _session{ron::Session::Off};
+	uint32_t _generation{};
+	bool _revoked{};
+	bool session_disarmed();
+#endif
 	void balance();
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
