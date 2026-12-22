@@ -707,7 +707,7 @@ int ODriveCAN::print_status()
 {
 	ModuleBase::print_status();
 #ifdef RON_UNIFIED
-	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), (int)_revoked, ron_sim_generation());
+	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), static_cast<int>(_revoked), static_cast<unsigned>(ron_sim_generation()));
 	if (_session == ron::Session::Sim) { return PX4_OK; }
 #endif
 #ifdef RON_BALANCE
