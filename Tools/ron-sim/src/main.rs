@@ -22,18 +22,20 @@ type Link = Box<dyn serialport::SerialPort>;
 
 #[derive(Clone, Copy)]
 struct Arrival {
+    profile: [i64; 5],
     reply: Reply,
     at: Instant,
     background: Option<(Instant, u32)>,
 }
 
 struct Board {
+    timed: bool,
     link: Link,
     seq: u8,
     rx: mpsc::Receiver<Arrival>,
 }
 impl Board {
-    fn open() -> Result<Self> {
+    fn open(timed: bool) -> Result<Self> {
         let mut link = serialport::new("/dev/ttyTHS3", 921600)
             .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_millis(20))
@@ -71,7 +73,7 @@ impl Board {
                     if let MavMessage::TUNNEL(t) = msg {
                         if t.target_system != 254
                             || t.target_component != 191
-                            || t.payload_length != 40
+                            || t.payload_length != if timed { 60 } else { 40 }
                             || &t.payload[..4] != b"RHO1"
                             || t.payload_type
                                 != MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
@@ -84,6 +86,7 @@ impl Board {
                             .try_send(Arrival {
                                 reply: r,
                                 at: Instant::now(),
+                                profile: decode_timing(&t.payload[40..t.payload_length as usize]),
                                 background,
                             })
                             .is_err()
@@ -93,7 +96,12 @@ impl Board {
                     }
                 }
             })?;
-        Ok(Self { link, rx, seq: 0 })
+        Ok(Self {
+            link,
+            rx,
+            seq: 0,
+            timed,
+        })
     }
     fn send(&mut self, s: &Sample) -> Result<()> {
         let mut t = TUNNEL_DATA {
@@ -110,6 +118,10 @@ impl Board {
                 52,
             )
         };
+        if self.timed {
+            t.payload[52] = 1;
+            t.payload_length = 53;
+        }
         mavlink::write_v2_msg(
             &mut self.link,
             MavHeader {
@@ -132,7 +144,9 @@ fn main() -> Result<()> {
     let path = CString::new(env::var("RON_MODEL")?)?;
     ensure!(unsafe { load_plant(path.as_ptr()) } != 0, "wrong Ron model");
     let mut board = if mode == "hil" {
-        Some(Board::open()?)
+        Some(Board::open(
+            env::var("RON_HIL_TIMING").as_deref() == Ok("1"),
+        )?)
     } else {
         None
     };
@@ -217,6 +231,7 @@ fn main() -> Result<()> {
                         match b.rx.try_recv() {
                             Ok(Arrival {
                                 reply: r,
+                                profile,
                                 at,
                                 background,
                             }) => {
@@ -233,7 +248,7 @@ fn main() -> Result<()> {
                                 if us > 4000 {
                                     missed += 1
                                 }
-                                trace.push((r, us, background, k));
+                                trace.push((r, us, background, profile, k));
                                 r
                             }
                             Err(mpsc::TryRecvError::Empty) => break,
@@ -310,6 +325,7 @@ fn main() -> Result<()> {
             while (replies as usize) < requests.len() {
                 let Arrival {
                     reply: r,
+                    profile,
                     at,
                     background,
                 } = b.rx.recv_timeout(Duration::from_millis(12))?;
@@ -321,7 +337,7 @@ fn main() -> Result<()> {
                     missed += 1
                 }
                 max_response = max_response.max(us);
-                trace.push((r, us, background, 4 * requests.len() as u32));
+                trace.push((r, us, background, profile, 4 * requests.len() as u32));
                 replies += 1;
             }
             use std::io::Write;
@@ -331,9 +347,9 @@ fn main() -> Result<()> {
             ))?);
             writeln!(
                 csv,
-                "seq,rx_us,apply_ms,right_nm,left_nm,trip,warnings,p,d,v,turn,send_lag_us,write_us,background_id,background_gap_us"
+                "seq,rx_us,apply_ms,right_nm,left_nm,trip,warnings,p,d,v,turn,send_lag_us,write_us,background_id,background_gap_us,px4_received_us32,px4_step_us,px4_queued_bytes,px4_prev_send_us,px4_handler_us"
             )?;
-            for (r, us, background, k) in trace {
+            for (r, us, background, [stamp, step, queued, prev, handler], k) in trace {
                 let (id, gap) = background.map_or((-1, -1), |(at, id)| {
                     let received = requests[r.seq as usize] + Duration::from_micros(us as u64);
                     (
@@ -343,7 +359,7 @@ fn main() -> Result<()> {
                 });
                 writeln!(
                     csv,
-                    "{},{us},{k},{},{},{},{},{},{},{},{},{},{},{id},{gap}",
+                    "{},{us},{k},{},{},{},{},{},{},{},{},{},{},{id},{gap},{stamp},{step},{queued},{prev},{handler}",
                     r.seq,
                     r.right,
                     r.left,
@@ -378,5 +394,36 @@ fn main() -> Result<()> {
             }
         }
         episode += 1;
+    }
+}
+
+// Received timestamps wrap modulo 2^32. Only queue depth and previous
+// send duration use UINT32_MAX as an unavailable marker.
+fn decode_timing(bytes: &[u8]) -> [i64; 5] {
+    let mut fields = [-1; 5];
+    if bytes.len() == 20 {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let value = u32::from_le_bytes(*chunk);
+            if value != u32::MAX || !matches!(i, 2 | 3) {
+                fields[i] = i64::from(value);
+            }
+        }
+    }
+    fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn timing_preserves_wrap_and_marks_missing_fields() {
+        let bytes = [u32::MAX, 2, u32::MAX, u32::MAX, 11]
+            .map(u32::to_le_bytes)
+            .concat();
+        assert_eq!(decode_timing(&bytes), [4294967295, 2, -1, -1, 11]);
+        assert_eq!(decode_timing(&[]), [-1; 5]);
+        assert_eq!(decode_timing(&bytes[..19]), [-1; 5]);
+        let bytes = [3u32, 1, 256, 9, 8].map(u32::to_le_bytes).concat();
+        assert_eq!(decode_timing(&bytes), [3, 1, 256, 9, 8]);
     }
 }

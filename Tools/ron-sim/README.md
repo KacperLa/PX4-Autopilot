@@ -1,9 +1,10 @@
 # Ron simulation on Jetson
 
 The local and check modes use Rust on the Jetson. Neither opens a serial device.
-The hil mode requires the distinct px4_fmu-v5_ronhil image. Its TELEM1 MAVLink
+Use hil with the dedicated px4_fmu-v5_ronhil image or with an explicitly
+selected simulation session on the unified px4_fmu-v5_ron image. Its TELEM1 MAVLink
 receiver runs the shared Rust state feedback, torque mixer, and guard once per
-simulation request. The HIL target excludes the physical ODrive CAN driver.
+simulation request. Only the dedicated image omits the physical ODrive driver.
 Keep real motor power isolated throughout. The Pixhawk stays disarmed. Do not
 connect physical actuators to other outputs. This is a controller HIL test.
 It does not validate the production scheduling, EKF, arming logic, CAN driver,
@@ -76,6 +77,28 @@ A single reply above 4 ms is a timing miss and may still be consumed.
 Keep comparisons at identical scenario and stream settings. Record timing
 misses separately from lost replies and physics overruns. These measurements
 cover the simulation transport and cannot certify physical motor timing.
+
+### Optional board-side timing
+
+With the timing-enabled unified image already in simulation mode, run
+`RON_HIL_TIMING=1 target/release/ron-sim hil` instead of the normal HIL
+command. This adds a version byte to the sample and requests a 20-byte
+little-endian trailer. Legacy operation is the default. A mismatched reply
+length is ignored and missing responses stop the simulation.
+
+- `px4_received_us32` is the low 32 bits of the PX4 clock at handler entry.
+  Compare successive timestamps modulo 2^32. Jetson and PX4 clocks have
+  unrelated origins. Do not subtract one clock directly from the other.
+- `px4_step_us` is the controller call, included in `px4_handler_us`, which
+  covers the handler up to trailer preparation.
+- `px4_queued_bytes` samples the NuttX transmit queue before sending. This
+  excludes hardware FIFO contents and can change before the write.
+- `px4_prev_send_us` is the **previous** sequential reply's MAVLink send
+  call, including lock acquisition. Shift it back one row within each file.
+  The last send is unavailable. Missing fields use -1.
+
+Compare to ordinary runs because extra bytes change wire time. A fast send
+call cannot rule out queueing after the call or delays before handler entry.
 
 ## Limits
 
