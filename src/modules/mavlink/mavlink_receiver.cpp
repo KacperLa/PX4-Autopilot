@@ -2442,6 +2442,10 @@ MavlinkReceiver::handle_message_obstacle_distance(mavlink_message_t *msg)
 	_obstacle_distance_pub.publish(obstacle_distance);
 }
 
+#ifdef RON_HIL
+extern "C" void ron_hil_step(uint32_t *, const uint32_t *, uint32_t *);
+#endif
+
 void
 MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 {
@@ -2464,6 +2468,26 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 		return;
 	}
 
+#ifdef RON_HIL
+	// Simulation only. No publication into vehicle or actuator topics.
+	if (mavlink_tunnel.payload_type == 0 && mavlink_tunnel.payload_length == 52
+	    && memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0) {
+		if (msg->magic == MAVLINK_STX && msg->sysid == 254 && msg->compid == 191
+		    && tunnel_target_system == mavlink_system.sysid && mavlink_tunnel.target_component == mavlink_system.compid
+		    && _mavlink.get_protocol() == Protocol::SERIAL && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
+			uint32_t input[13], output[10];
+			memcpy(input, mavlink_tunnel.payload, sizeof(input));
+			ron_hil_step(_ron_sim_state, input, output);
+			memset(mavlink_tunnel.payload, 0, sizeof(mavlink_tunnel.payload));
+			memcpy(mavlink_tunnel.payload, output, sizeof(output));
+			mavlink_tunnel.payload_length = sizeof(output);
+			mavlink_tunnel.target_system = msg->sysid;
+			mavlink_tunnel.target_component = msg->compid;
+			mavlink_msg_send_struct_target(_mavlink.get_channel(), TUNNEL, &mavlink_tunnel, msg->sysid);
+		}
+		return;
+	}
+#endif
 #ifdef RON_BALANCE_LINK
 	if (mavlink_tunnel.payload_type == 0 && memcmp(mavlink_tunnel.payload, "RCL1", 4) == 0) {
 		const bool telem1 = _mavlink.get_protocol() == Protocol::SERIAL

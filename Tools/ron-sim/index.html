@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Ron · Balance lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d171e;color:#f0f5f6;font:15px system-ui;overflow:hidden}
+header,footer,section{position:absolute;left:4vw;right:4vw;display:flex;align-items:center;gap:18px}
+header{top:4vh;border-bottom:1px solid #ffffff25;padding-bottom:18px}b{font-weight:600}
+label,#live,small{font:12px ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:#aac0cc}
+#live{margin-left:auto;color:#61e8bf}section{top:14vh;align-items:start;flex-direction:column;pointer-events:none;gap:6px}
+h1{font-size:clamp(24px,4vw,48px);margin:0;letter-spacing:-.05em}h1:first-letter{text-transform:uppercase}
+footer{bottom:4vh;display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid #ffffff30;padding-top:16px}
+output{font:clamp(14px,2vw,28px) ui-monospace,monospace;display:block;margin-top:5px}
+#chart{position:absolute;bottom:17vh;left:4vw;width:92vw;height:8vh;pointer-events:none}
+#tags{position:absolute;bottom:26vh;left:4vw;font:12px monospace;color:#66e2cc}
+#note{position:absolute;right:4vw;top:15vh;text-align:right;line-height:1.7}
+@media(max-width:680px){header{font-size:12px;gap:6px}small,label,#live{font-size:9px}footer{grid-template-columns:repeat(3,1fr);gap:10px}#chart,#tags{display:none}#note{top:24vh}}
+</style>
+<header><b>RON &nbsp; / &nbsp; Balance lab</b><small id=mode>MuJoCo</small><span id=live>Connecting</span></header>
+<section><label id=episode>Simulation</label><h1 id=nameplate>Waiting for state</h1><small id=trip></small></section>
+<small id=note>Drag to orbit · scroll to zoom<br>Model estimates · 1 ms physics<br><span id=delay></span></small>
+<div id=tags>● Lean &nbsp; <span style="color:#ffb76a">● Right torque</span> &nbsp; <span style="color:#b8a0fc">● Left torque</span></div>
+<canvas id=chart width=1300 height=120></canvas>
+<footer><div><label>Lean · deg</label><output></output></div><div><label>Travel · m</label><output></output></div><div><label>Right · Nm</label><output></output></div><div><label>Left · Nm</label><output></output></div><div><label>Real time</label><output></output></div></footer>
+<script type=module>
+import * as T from '/three.js';
+const el=id=>document.getElementById(id), live=el('live'), nums=document.querySelectorAll('output'), ctx=el('chart').getContext('2d');
+let renderer;
+try{renderer=new T.WebGLRenderer({antialias:true})}catch{live.textContent='WebGL unavailable';throw Error('WebGL unavailable')}
+document.body.append(renderer.domElement);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(38,1,.01,50);
+scene.background=new T.Color(0x0d171e);scene.fog=new T.Fog(0x0d171e,1.8,6);
+camera.up.set(0,0,1);
+function resize(){renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+resize();window.onresize=resize;
+const grid=new T.GridHelper(18,90,0x6597a3,0x254352);grid.rotation.x=Math.PI/2;scene.add(grid);
+const light=new T.DirectionalLight(0xfff5df,2.6);light.position.set(2,-3,5);
+const rim=new T.DirectionalLight(0x7cbbff,2.5);rim.position.set(-2,2,1);
+scene.add(light,rim,new T.HemisphereLight(0xd4edff,0x7793ad,1.6));
+const meshes=[],history=[];
+function mesh(type,x,y,z,index){
+ const shape=type===3?new T.CapsuleGeometry(x,2*y,12,36):new T.SphereGeometry(1,48,32);
+ if(type===3)shape.rotateX(Math.PI/2);else shape.scale(x,type===4?y:x,type===4?z:x);
+ const wheel=type===4;
+ const color=wheel?0x263542:index===1?0x56dcc8:index===4||index===7?0x789ab4:0xd3e2e9;
+ const obj=new T.Mesh(shape,new T.MeshStandardMaterial({color,roughness:.56,metalness:.15}));
+ if(wheel){
+ for(const sign of [-1,1]){
+ const ring=new T.Mesh(new T.TorusGeometry(x*.62,.004,10,48),new T.MeshBasicMaterial({color:index===2?0xffb76a:0xb8a0fc}));
+ ring.position.z=sign*z*.8;obj.add(ring);
+ const spoke=new T.Mesh(new T.BoxGeometry(.01,x*.58,.006),ring.material);
+ spoke.position.set(0,x*.28,sign*z);obj.add(spoke);
+ }}
+ scene.add(obj);return obj
+}
+let phi=-1.05,e=.31,dist=1.97,received=0,data;
+const canvas=renderer.domElement;
+canvas.onpointerdown=ev=>canvas.setPointerCapture(ev.pointerId);
+canvas.onpointermove=ev=>{if(canvas.hasPointerCapture(ev.pointerId)){phi-=ev.movementX*.008;e=Math.max(.05,Math.min(1.4,e+ev.movementY*.006))}};
+canvas.onwheel=ev=>dist=T.MathUtils.clamp(dist+ev.deltaY*.001,.8,5);
+const stream=new EventSource('/live');
+stream.onmessage=ev=>{
+ const f=JSON.parse(ev.data);received=performance.now();
+ if(!data||data.v[7]>f.v[7])history.length=0;
+ data=f;
+ el('mode').textContent=f.hil?'Pixhawk · HIL':'Jetson · software only';
+ el('episode').textContent='Simulation   /   '+f.v[7].toFixed(2)+' s';
+ el('nameplate').textContent=f.scenario;
+ el('trip').textContent=['Tracking','Sequence fault','Feedback inhibited','Envelope trip','Guard trip'][f.trip]||'Stopped';
+ el('trip').style.color=f.trip?'#ff965c':'#61e8bf';
+ el('delay').textContent='Peak lag '+(f.max/1000).toFixed(2)+' ms';
+ const deg=f.v[0]*180/Math.PI;
+ [deg,f.v[8],...f.u,f.rt].forEach((x,i)=>nums[i].textContent=x.toFixed(2)+(i===4?'×':''));
+ history.push([deg,...f.u]);if(history.length>260)history.shift();
+ ctx.clearRect(0,0,1300,120);ctx.fillStyle='#ffffff25';ctx.fillRect(0,60,1300,1);
+ ['#66e2cc','#ffb76a','#b8a0fc'].forEach((color,k)=>{
+ ctx.beginPath();history.forEach((v,j)=>ctx.lineTo(1300-(history.length-j)*5,60-Math.max(-58,Math.min(58,v[k]*7))));
+ ctx.strokeStyle=color;ctx.lineWidth=2;ctx.stroke();
+ });
+ for(let i=0;i<f.g.length;i+=11){
+ const [type,x,y,z,a,b,c,w,q,r,s]=f.g.slice(i,i+11),j=i/11;
+ const part=meshes[j]??=mesh(type,x,y,z,j);
+ part.position.set(a,b,c);part.quaternion.set(q,r,s,w);
+ }
+};
+function draw(){
+ const ok=received&&performance.now()-received<500;
+ live.textContent=ok?'● Live':'Stream paused';live.style.color=ok?'#61e8bf':'#ff965c';
+ if(data){const x=data.v[8],y=data.g[5];camera.position.set(x+dist*Math.cos(phi)*Math.cos(e),y+dist*Math.sin(phi)*Math.cos(e),.23+dist*Math.sin(e));camera.lookAt(x,y,.23)}
+ renderer.render(scene,camera);requestAnimationFrame(draw)
+}
+draw();
+</script></html>

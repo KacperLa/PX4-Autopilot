@@ -1,0 +1,246 @@
+use anyhow::{Result, ensure};
+use flight::hil::{Loop, Reply, Sample};
+use mavlink::MavConnection;
+use mavlink::{MavHeader, MavlinkVersion, common::*};
+use std::{
+    env,
+    ffi::CString,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+mod view;
+unsafe extern "C" {
+    fn load_plant(path: *const std::ffi::c_char) -> i32;
+    fn reset_plant(lean: f64);
+    fn cg_offset() -> f64;
+    fn measure(v: *mut f64);
+    fn advance(r: f64, l: f64, reach: f64, push: f64);
+    fn scene(v: *mut f64);
+}
+type Link = Arc<dyn mavlink::MavConnection<MavMessage> + Send + Sync>;
+
+struct Board {
+    link: Link,
+    rx: mpsc::Receiver<Reply>,
+}
+impl Board {
+    fn open() -> Result<Self> {
+        let mut port = mavlink::connect::<MavMessage>("serial:/dev/ttyTHS3:921600")?;
+        port.set_protocol_version(MavlinkVersion::V2);
+        let link: Link = Arc::new(port);
+        let read = link.clone();
+        let (tx, rx) = mpsc::sync_channel(8);
+        thread::spawn(move || {
+            while let Ok((h, msg)) = read.recv() {
+                if h.system_id != 1 || h.component_id != 1 {
+                    continue;
+                }
+                if let MavMessage::TUNNEL(t) = msg {
+                    if t.target_system != 254
+                        || t.target_component != 191
+                        || t.payload_length != 40
+                        || &t.payload[..4] != b"RHO1"
+                        || t.payload_type != MavTunnelPayloadType::MAV_TUNNEL_PAYLOAD_TYPE_UNKNOWN
+                    {
+                        continue;
+                    }
+                    // Reply has only floats, integers and bytes, no padding or invalid bit patterns.
+                    let r = unsafe { t.payload.as_ptr().cast::<Reply>().read_unaligned() };
+                    if tx.try_send(r).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self { link, rx })
+    }
+    fn send(&self, s: &Sample) -> Result<()> {
+        let mut t = TUNNEL_DATA {
+            target_system: 1,
+            target_component: 1,
+            payload_length: 52,
+            ..Default::default()
+        };
+        // Sample's all-scalar 52-byte layout is checked by the controller.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                std::ptr::from_ref(s).cast::<u8>(),
+                t.payload.as_mut_ptr(),
+                52,
+            )
+        };
+        self.link.send(
+            &MavHeader {
+                system_id: 254,
+                component_id: 191,
+                sequence: 0,
+            },
+            &MavMessage::TUNNEL(t),
+        )?;
+        Ok(())
+    }
+}
+fn main() -> Result<()> {
+    let mode = env::args().nth(1).unwrap_or_default();
+    ensure!(
+        matches!(mode.as_str(), "check" | "local" | "hil"),
+        "choose check, local or hil"
+    );
+    let path = CString::new(env::var("RON_MODEL")?)?;
+    ensure!(unsafe { load_plant(path.as_ptr()) } != 0, "wrong Ron model");
+    let board = if mode == "hil" {
+        Some(Board::open()?)
+    } else {
+        None
+    };
+    let viewer = if mode == "check" {
+        None
+    } else {
+        Some(view::start()?)
+    };
+    let mut episode = 0;
+    loop {
+        let scenario = [
+            "balance",
+            "push",
+            "reach",
+            "reach + CG",
+            "feedback loss",
+            "tip",
+        ][episode % 6];
+        let mut controller = Loop::default();
+        unsafe { reset_plant(0.025) };
+        let mut applied = Reply::default();
+        let mut peak = 0f64;
+        let mut late = 0;
+        let mut worst = 0u128;
+        let mut trip = 0;
+        let mut v = [0.; 9];
+        let start = Instant::now();
+        for n in 0..2000u32 {
+            unsafe { measure(v.as_mut_ptr()) };
+            ensure!(
+                v.iter().all(|x| x.is_finite()) && (v[7] - n as f64 * 0.004).abs() < 0.00001,
+                "unstable simulation"
+            );
+            if trip == 0 {
+                peak = peak.max(v[0].abs())
+            }
+            let s = Sample {
+                magic: *b"RHI1",
+                seq: n,
+                lean: v[0] as f32,
+                rate: v[1] as f32,
+                roll: v[2] as f32,
+                roll_rate: v[3] as f32,
+                yaw_rate: v[4] as f32,
+                right: v[5] as f32,
+                left: v[6] as f32,
+                cg: if scenario == "reach + CG" {
+                    unsafe { cg_offset() }.clamp(-0.1, 0.1) as f32
+                } else {
+                    0.
+                },
+                inhibit: u32::from(scenario == "feedback loss" && n == 650),
+                ..Default::default()
+            };
+            let mut next = if let Some(b) = &board {
+                b.send(&s)?;
+                None
+            } else {
+                Some(controller.update(&s))
+            };
+            let mut received = false;
+            for sub in 0..4 {
+                let k = 4 * n + sub;
+                let deadline = start + Duration::from_millis((k + 1) as u64);
+                if let Some(b) = &board {
+                    if next.is_none() && !received {
+                        next = b.rx.try_recv().ok();
+                    }
+                }
+                if let Some(r) = next.take() {
+                    ensure!(
+                        r.seq == n && r.right.abs() <= 8. && r.left.abs() <= 8.,
+                        "invalid simulation reply"
+                    );
+                    applied = r;
+                    received = true;
+                    if r.trip != 0 {
+                        trip = r.trip;
+                    }
+                }
+                let push = match scenario {
+                    "push" if (2000..2060).contains(&k) => 3.,
+                    "tip" if (2000..2180).contains(&k) => 65.,
+                    _ => 0.,
+                };
+                let reach = if scenario.starts_with("reach") {
+                    0.35 * (1.
+                        - (((k as f64 - 2000.) / 4000.).clamp(0., 1.) * std::f64::consts::TAU)
+                            .cos())
+                } else {
+                    0.
+                };
+                unsafe { advance(applied.right as f64, applied.left as f64, reach, push) };
+                if viewer.is_some() {
+                    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+            }
+            ensure!(
+                received,
+                "missed simulation response at step {n}, stopped without fallback"
+            );
+            if let Some(tx) = &viewer {
+                let lag = start
+                    .elapsed()
+                    .as_micros()
+                    .saturating_sub((n as u128 + 1) * 4000);
+                worst = worst.max(lag);
+                if lag >= 1000 {
+                    late += 1
+                }
+                ensure!(lag < 100_000, "real-time overrun");
+                if n % 6 == 0 {
+                    let mut g = [0.; 110];
+                    unsafe { scene(g.as_mut_ptr()) };
+                    let _ = tx.try_send(view::Frame {
+                        g,
+                        v,
+                        r: applied,
+                        late,
+                        worst,
+                        scenario,
+                        hardware: board.is_some(),
+                        rt: v[7] / start.elapsed().as_secs_f64(),
+                    });
+                }
+            }
+            if trip != 0 && n > 1100 {
+                break;
+            }
+        }
+        println!(
+            "{scenario} peak={peak:.4} final={:.5} x={:.3} trip={trip} slow_ticks={late} max_lag_us={worst}",
+            v[0], v[8]
+        );
+        if mode == "check" {
+            ensure!(
+                match scenario {
+                    "feedback loss" => trip == 2,
+                    "tip" => trip == 3 || trip == 4,
+                    _ => trip == 0 && v[0].abs() < 0.01,
+                },
+                "scenario failed: {scenario}"
+            );
+            if episode == 5 {
+                return Ok(());
+            }
+        }
+        episode += 1;
+        if board.is_some() {
+            return Ok(());
+        }
+    }
+}

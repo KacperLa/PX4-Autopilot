@@ -63,10 +63,14 @@ ODriveCAN::~ODriveCAN()
 
 int ODriveCAN::init()
 {
-	updateParams();
 #ifdef RON_BALANCE
+	// Ignore retained parameter notifications from before this session.
+	parameter_update_s previous{};
+	_parameter_update_sub.copy(&previous);
+	updateParams();
 	ScheduleOnInterval(4000);
 #else
+	updateParams();
 	ScheduleOnInterval(CommandPeriodUs);
 #endif
 	return PX4_OK;
@@ -243,6 +247,10 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 	errno = 0;
 	const ssize_t count = ::write(_fd, &message, length);
 	_last_write_result = count;
+#ifdef RON_BALANCE
+	_journal.record(odrive_can::node_id(frame.id) == configured_node(0) ? 0 : 1, frame,
+			count == static_cast<ssize_t>(length));
+#endif
 
 	if (count != static_cast<ssize_t>(length)) {
 		++_tx_error_count;
@@ -377,7 +385,7 @@ bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs
 			      unsigned num_control_groups_updated)
 {
 #ifdef RON_BALANCE
-	// The balance target never accepts actuator-test, PWM or rover mixer output.
+	// Bench requests are handled separately. No ordinary mixer output here.
 	return false;
 #else
 	const hrt_abstime now = hrt_absolute_time();
@@ -587,6 +595,7 @@ void ODriveCAN::Run()
 
 #ifdef RON_BALANCE
 	_tick_start = hrt_absolute_time();
+	_journal = {};
 #endif
 	receive_frames();
 	const hrt_abstime now = hrt_absolute_time();
@@ -632,6 +641,9 @@ void ODriveCAN::Run()
 int ODriveCAN::print_status()
 {
 	ModuleBase::print_status();
+#ifdef RON_BALANCE
+	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
+#endif
 	const char *state = "unknown";
 
 	switch (_state) {
@@ -671,9 +683,19 @@ int ODriveCAN::print_status()
 
 int ODriveCAN::task_spawn(int argc, char *argv[])
 {
+#ifdef RON_BALANCE
+	uint8_t motor = 0;
+	if (argc == 2 && !strcmp(argv[1], "bench-right")) { motor = 1; }
+	else if (argc == 2 && !strcmp(argv[1], "bench-left")) { motor = 2; }
+	else if (argc != 1) { return PX4_ERROR; }
+#endif
 	auto *instance = new ODriveCAN();
 
 	if (instance) {
+#ifdef RON_BALANCE
+		instance->_bench.motor = motor;
+		instance->_bench.opened = hrt_absolute_time();
+#endif
 		desc.object.store(instance);
 		desc.task_id = task_id_is_work_queue;
 
@@ -711,8 +733,8 @@ ODRV_WDOG_MS parameter is a safety acknowledgement and must match the ODrive
 watchdog timeout; CANSimple 0.5.6 cannot read or configure that value.
 
 Normal stop and PX4 failsafe behavior sends zero followed by AXIS_STATE_IDLE.
-Communication or health failures latch until PX4 is disarmed. Actuator test
-while disarmed is intentionally not supported.
+Communication or health failures latch until PX4 is disarmed. Balance builds require explicit
+start bench-right or bench-left for a one-shot actuator test.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
 	PRINT_MODULE_USAGE_COMMAND("start");

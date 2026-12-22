@@ -368,3 +368,71 @@ TEST(ArmCompensation, ExtendedWireCompatibility)
 	EXPECT_FLOAT_EQ(s.speed,0.f);
 	EXPECT_FLOAT_EQ(s.confidence,1.f);
 }
+
+#include "WheelJournal.hpp"
+
+TEST(WheelJournal, MarksOnlyAcceptedWritesAndRetainsFailedAttempt)
+{
+	using namespace odrive_can;
+	ron::WheelJournal j;
+	EXPECT_TRUE(std::isnan(j.queued[0]));
+	j.record(0, set_input_torque(0, -0.02f), true);
+	j.record(1, set_input_torque(1, 0.02f), false);
+	EXPECT_EQ(j.mode, 1);
+	EXPECT_EQ(j.written, 1);
+	EXPECT_EQ(j.failed, 2);
+	EXPECT_FLOAT_EQ(j.queued[0], -0.02f);
+	EXPECT_TRUE(std::isnan(j.queued[1]));
+	j.record(0, set_input_torque(0, 0.f), false);
+	j.record(1, set_input_torque(1, 0.f), true);
+	j.record(1, set_axis_state(1, AxisState::Idle), true);
+	EXPECT_EQ(j.idle, 2);
+	EXPECT_EQ(j.failed, 3);
+	EXPECT_EQ(j.written, 3);
+	EXPECT_FLOAT_EQ(j.queued[0], -0.02f);
+	EXPECT_FLOAT_EQ(j.queued[1], 0.f);
+	j = {};
+	j.record(1, set_input_velocity(1, -0.1f), true);
+	EXPECT_EQ(j.mode, 2);
+	EXPECT_EQ(j.written, 2);
+	EXPECT_TRUE(std::isnan(j.queued[0]));
+	EXPECT_FLOAT_EQ(j.queued[1], -0.1f);
+}
+
+TEST(WheelBench, RejectsCommanderInhibits)
+{
+	struct TestStatus : Status { bool safety_button_available{true}, safety_off{true}; } s;
+	Armed a;
+	a.armed = false;
+	s.arming_state = Status::ARMING_STATE_DISARMED;
+	ASSERT_TRUE(ron::test_allowed(a,s));
+	for (auto flag : {&Armed::armed,&Armed::kill,&Armed::termination,&Armed::lockdown,&Armed::in_esc_calibration_mode}) {
+		a.*flag = true;
+		EXPECT_FALSE(ron::test_allowed(a,s));
+		a.*flag = false;
+	}
+	s.safety_off = false;
+	EXPECT_FALSE(ron::test_allowed(a,s));
+	s.safety_off = true;
+	s.failsafe = true;
+	EXPECT_FALSE(ron::test_allowed(a,s));
+	s.failsafe = false;
+	s.arming_state = Status::ARMING_STATE_ARMED;
+	EXPECT_FALSE(ron::test_allowed(a,s));
+}
+
+TEST(WheelBench, RustLeaseAndCppLayoutAgree)
+{
+	ron::Bench b{};
+	b.opened = 100;
+	b.motor = 2;
+	ron::ron_test_request(&b, 110, 99, 2, 1.f, 100);
+	EXPECT_EQ(ron::ron_test_step(&b, 110, 1, 1, 0), 0u);
+	ron::ron_test_request(&b, 111, 111, 2, 0.25f, 100);
+	EXPECT_EQ(ron::ron_test_step(&b, 111, 1, 1, 0), 1u);
+	EXPECT_EQ(ron::ron_test_step(&b, 120, 1, 0, 1), 2u);
+	EXPECT_FLOAT_EQ(b.value, 0.25f);
+	EXPECT_EQ(b.phase, 2);
+	EXPECT_EQ(ron::ron_test_step(&b, 100111, 1, 0, 1), 3u);
+	EXPECT_EQ(b.stop, 1);
+}

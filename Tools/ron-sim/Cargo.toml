@@ -1,0 +1,13 @@
+[package]
+name = "ron-sim"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+mavlink = { version = "=0.17.1", default-features = false, features = ["std", "common", "direct-serial", "udp"] }
+anyhow = "1"
+
+[lib]
+name = "flight"
+path = "../../src/drivers/actuators/odrive_can/balance.rs"

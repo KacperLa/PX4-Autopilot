@@ -2,6 +2,10 @@
 //! PX4 body axes are forward/right/down. Axes are ordered right, left.
 #![cfg_attr(not(test), no_std)]
 
+mod bench;
+#[cfg(ron_hil)]
+pub mod hil;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Input {

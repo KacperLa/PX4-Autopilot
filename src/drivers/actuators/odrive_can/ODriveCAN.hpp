@@ -38,6 +38,9 @@
 #include "Balance.hpp"
 #include <uORB/topics/ron_balance_trace.h>
 #include "DriveDiagnostics.hpp"
+#include "WheelJournal.hpp"
+#include <uORB/topics/actuator_outputs.h>
+#include <uORB/topics/actuator_test.h>
 #include <uORB/topics/ron_drive_status.h>
 #include <uORB/topics/ron_drive_clear.h>
 #endif
@@ -96,6 +99,13 @@ private:
 	bool drive(hrt_abstime now, float right, float left);
 #ifdef RON_BALANCE
 	void balance();
+	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
+	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
+	ron::Bench _bench{};
+	ron::WheelJournal _journal{};
+	uint32_t _sequence{};
+	uORB::Subscription _test_sub{ORB_ID(actuator_test)};
+	uORB::Publication<actuator_outputs_s> _debug_pub{ORB_ID(actuator_outputs_debug)};
 	void diagnostics(hrt_abstime now, bool safe);
 	ron::DriveDetail _detail[2]{};
 	ron::ClearGuard _clear{};

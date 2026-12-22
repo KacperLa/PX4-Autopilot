@@ -242,3 +242,18 @@ px4_add_functional_gtest(SRC MavlinkMissionManagerTest.cpp
 if(CONFIG_NET AND "${PX4_PLATFORM}" MATCHES "nuttx")
 	target_link_libraries(modules__mavlink PRIVATE nuttx_apps) # netlib_get_ipv4netmask
 endif()
+
+if(PX4_BOARD_LABEL STREQUAL "ronhil" AND PX4_BOARD_MODEL STREQUAL "fmu-v5")
+    find_program(RON_RUSTC rustc REQUIRED)
+    set(ron_dir ${PX4_SOURCE_DIR}/src/drivers/actuators/odrive_can)
+    set(ron_object ${CMAKE_CURRENT_BINARY_DIR}/ron_hil.o)
+    add_custom_command(OUTPUT ${ron_object}
+        COMMAND ${RON_RUSTC} --edition 2024 --crate-type lib --emit obj --cfg ron_hil
+            --target thumbv7em-none-eabihf -C target-cpu=cortex-m7
+            -C panic=abort -C opt-level=3 -D warnings
+            ${ron_dir}/balance.rs -o ${ron_object}
+        DEPENDS ${ron_dir}/balance.rs ${ron_dir}/hil.rs ${ron_dir}/bench.rs VERBATIM)
+    set_source_files_properties(${ron_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(modules__mavlink PRIVATE ${ron_object})
+    target_compile_definitions(modules__mavlink PRIVATE RON_HIL)
+endif()

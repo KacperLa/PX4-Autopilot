@@ -80,6 +80,7 @@ if __name__ == "__main__":
         so = pathlib.Path(tmp) / "flight.so"
         # Host cdylib supplies the standard panic handler. The control math is unchanged.
         src = pathlib.Path(tmp) / "flight.rs"
+        (src.parent / "bench.rs").write_bytes((DRIVER / "bench.rs").read_bytes())
         src.write_text((DRIVER / "balance.rs").read_text().replace("#![cfg_attr(not(test), no_std)]", ""))
         subprocess.run(["rustc", "--edition", "2024", "--crate-type", "cdylib", "-O",
                         str(src), "-o", str(so)], check=True)

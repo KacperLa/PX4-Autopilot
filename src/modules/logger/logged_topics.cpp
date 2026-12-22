@@ -677,6 +677,18 @@ bool LoggedTopics::initialize_logged_topics(SDLogProfileMask profile)
 		add_high_rate_sensors_topics();
 	}
 
+#ifdef CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN
+	// Apply after the debug profile, which otherwise decimates actuator tests.
+	if (profile & SDLogProfileMask::HIGH_RATE) {
+		add_topic("ron_balance_trace", 0);
+		add_topic("ron_balance_status", 0);
+		add_topic("ron_drive_status", 0);
+		add_topic("actuator_test", 0);
+		add_topic("wheel_encoders", 0);
+		add_topic("actuator_armed", 0);
+	}
+#endif
+
 	int ntopics = add_topics_from_file(PX4_STORAGEDIR "/etc/logging/logger_topics.txt");
 
 	if (ntopics > 0) {

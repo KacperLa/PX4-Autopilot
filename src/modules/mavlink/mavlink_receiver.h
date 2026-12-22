@@ -176,6 +176,9 @@ public:
 	void request_stop() { _should_exit.store(true); }
 
 private:
+#ifdef RON_HIL
+	uint32_t _ron_sim_state[17]{};
+#endif
 	static void *start_trampoline(void *context);
 	void run();
 

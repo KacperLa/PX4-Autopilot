@@ -27,6 +27,20 @@ void ODriveCAN::balance()
 				    _state == DriverState::FaultLatched);
 	const bool disarmed = gate == ron::Gate::Disarmed;
 
+	if (_bench.motor) {
+		// Exclusive volatile session. Never transition into normal drive, even on arm.
+		bench(now, disarmed && ron::test_allowed(armed, status), _detail[0].trip || _detail[1].trip, elapsed);
+		ron_balance_trace_s trace{};
+		trace.timestamp = now;
+		trace.interval_us = elapsed == now ? 0 : elapsed;
+		trace.phase = 7;
+		trace.right_speed = _axes[0].encoder.velocity_turns_s * _param_right_sign.get();
+		trace.left_speed = _axes[1].encoder.velocity_turns_s * _param_left_sign.get();
+		trace.fault = _fault_id;
+		log_outputs(now, trace);
+		return;
+	}
+
 	if (disarmed) {
 		if (_state != DriverState::Disarmed || now - _last_idle_command >= IdleRepeatUs) {
 			send_zero_and_idle();
@@ -295,7 +309,12 @@ void ODriveCAN::balance()
 	if (t.work_us > _peak_work) { _peak_work = t.work_us; }
 
 	t.peak_work_us = _peak_work;
-	_trace_pub.publish(t);
+	t.yaw_rate = in.yaw_rate;
+	t.cg_applied = in.cg;
+	t.trim = in.trim;
+	t.torque_limit = in.limit;
+	t.torque_slew = in.slew;
+	log_outputs(now, t);
 }
 
 void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
@@ -388,4 +407,113 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	}
 
 	_diag_pub.publish(_diag);
+}
+
+void ODriveCAN::log_outputs(hrt_abstime now, ron_balance_trace_s &t)
+{
+	t.sequence = ++_sequence;
+	t.tx_errors = _tx_error_count;
+	t.right_encoder_age_us = ron::fresh(now, _axes[0].encoder_timestamp, UINT32_MAX) ?
+				 now - _axes[0].encoder_timestamp : UINT32_MAX;
+	t.left_encoder_age_us = ron::fresh(now, _axes[1].encoder_timestamp, UINT32_MAX) ?
+				now - _axes[1].encoder_timestamp : UINT32_MAX;
+	t.test_motor = _bench.motor;
+	t.test_phase = _bench.phase;
+	t.test_stop = _bench.stop;
+	t.test_value = _bench.value;
+	t.command_mode = _journal.mode;
+	t.right_queued = _journal.queued[0];
+	t.left_queued = _journal.queued[1];
+	t.write_mask = _journal.written;
+	t.failed_mask = _journal.failed;
+	t.idle_mask = _journal.idle;
+	// Logging only. Never feed actuator_motors back into other output drivers.
+	actuator_outputs_s outputs{};
+	outputs.timestamp = now;
+	outputs.noutputs = 2;
+	outputs.output[0] = t.right_queued;
+	outputs.output[1] = t.left_queued;
+	_debug_pub.publish(outputs);
+	_trace_pub.publish(t);
+}
+
+void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt)
+{
+	using namespace odrive_can;
+	const unsigned i = _bench.motor - 1;
+	const unsigned other = 1 - i;
+	const auto node = configured_node(i);
+	const auto idle = static_cast<uint8_t>(AxisState::Idle);
+	const bool both_idle = _axes[0].heartbeat.axis_state == idle && _axes[1].heartbeat.axis_state == idle;
+	const auto &axis = _axes[i];
+	const bool closed = axis.heartbeat.axis_state == static_cast<uint8_t>(AxisState::ClosedLoopControl)
+			    && axis.heartbeat_timestamp > _state_transition_timestamp;
+	const int sign = i == 0 ? _param_right_sign.get() : _param_left_sign.get();
+	const float velocity = axis.encoder.velocity_turns_s * sign;
+	const int timeout = _param_command_timeout_ms.get();
+	const bool configured = ron::finite_float(_param_max_velocity.get()) && ron::finite_float(_param_velocity_slew.get())
+				&& configuration_valid() && _param_control_mode.get() == static_cast<int>(ControlMode::Velocity)
+				&& _param_watchdog_ms.get() <= 500 && timeout >= 40 && timeout <= 200
+				&& _param_balance.get() == 0 && _param_bal_shdw.get() == 0
+				&& (sign == 1 || sign == -1) && !_parameter_update_sub.updated();
+	const bool safe = allowed && configured && !transient && dt > 0 && dt <= 12000 && axes_ready(now)
+			  && _axes[other].heartbeat.axis_state == idle
+			  && fabsf(_axes[other].encoder.velocity_turns_s) < 0.03f
+			  && velocity > -0.03f && velocity < 0.18f
+			  && (_bench.phase == 2 || fabsf(velocity) < 0.03f)
+			  && ron::fresh(now, _axes[0].encoder_timestamp, 30000)
+			  && ron::fresh(now, _axes[1].encoder_timestamp, 30000)
+			  && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
+			  && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000);
+	_detail[0].trip = _detail[1].trip = false;
+	actuator_test_s request{};
+
+	for (unsigned n = 0; n < 16 && _test_sub.updated(); ++n) {
+		const unsigned before = _test_sub.get_last_generation();
+		if (!_test_sub.update(&request) || _test_sub.get_last_generation() - before != 1) {
+			_bench.phase = 3;
+			_bench.stop = 6;
+			break;
+		}
+
+		const uint32_t lease = request.action == actuator_test_s::ACTION_DO_CONTROL && timeout > 0 ?
+				       math::min(request.timeout_ms, static_cast<uint32_t>(timeout)) : 0;
+		ron::ron_test_request(&_bench, now, request.timestamp,
+				      request.function - actuator_test_s::FUNCTION_MOTOR1 + 1, request.value, lease);
+	}
+
+	const uint32_t action = ron::ron_test_step(&_bench, now, safe && !_test_sub.updated(), both_idle, closed);
+	bool ok = true;
+
+	if (action == 1) {
+		ok = send_zero_and_idle() && transmit(set_controller_mode(node, ControlMode::Velocity))
+		     && transmit(set_input_velocity(node, 0.f))
+		     && transmit(set_axis_state(node, AxisState::ClosedLoopControl));
+		_state_transition_timestamp = hrt_absolute_time();
+		_last_output_update = now;
+		_state = DriverState::WaitingForClosedLoop;
+
+	} else if (action == 2) {
+		const float target = sign * _bench.value * math::min(0.1f, _param_max_velocity.get());
+		const float command = slew(i, target, math::min(0.5f, _param_velocity_slew.get()), now);
+		ok = transmit(set_input_velocity(node, command));
+		if (ok) {
+			_axes[i].applied_setpoint = command;
+			_last_output_update = now;
+			_state = DriverState::Active;
+		}
+
+	} else if (action == 0 && _bench.started) {
+		ok = transmit(set_input_velocity(node, 0.f));
+	} else if (_state == DriverState::Active || _state == DriverState::WaitingForClosedLoop
+		   || now - _last_idle_command >= IdleRepeatUs) {
+		ok = send_zero_and_idle();
+		if (_state != DriverState::FaultLatched) { _state = DriverState::Disarmed; }
+	}
+
+	if (!ok) {
+		_bench.phase = 3;
+		_bench.stop = 7;
+		enter_fault("bench CAN write", 10);
+	}
 }
