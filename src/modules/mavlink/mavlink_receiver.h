@@ -181,6 +181,8 @@ public:
 private:
 #ifdef RON_HIL
 	uint32_t _ron_sim_state[17]{};
+	uint32_t _ron_previous_seq{UINT32_MAX};
+	uint32_t _ron_previous_send_us{UINT32_MAX};
 #ifdef RON_UNIFIED
 	ron::SimulationEpoch _ron_epoch{};
 #endif

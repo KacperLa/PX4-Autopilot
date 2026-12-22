@@ -46,6 +46,9 @@
 
 #include <math.h>
 #include <poll.h>
+#ifdef RON_HIL
+#include <sys/ioctl.h>
+#endif
 #include <string.h>
 
 #ifdef CONFIG_NET
@@ -2470,18 +2473,23 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 
 #ifdef RON_HIL
 	// Simulation only. No publication into vehicle or actuator topics.
-	if (mavlink_tunnel.payload_type == 0 && mavlink_tunnel.payload_length == 52
+	const bool timed = mavlink_tunnel.payload_length == 53 && mavlink_tunnel.payload[52] == 1;
+
+	if (mavlink_tunnel.payload_type == 0 && (mavlink_tunnel.payload_length == 52 || timed)
 	    && memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0) {
 		if (msg->magic == MAVLINK_STX && msg->sysid == 254 && msg->compid == 191
 		    && tunnel_target_system == mavlink_system.sysid && mavlink_tunnel.target_component == mavlink_system.compid
 		    && _mavlink.get_protocol() == Protocol::SERIAL && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
+			const hrt_abstime received = timed ? hrt_absolute_time() : 0;
 			uint32_t input[13], output[10];
 			memcpy(input, mavlink_tunnel.payload, sizeof(input));
 #ifdef RON_UNIFIED
 			const uint32_t generation = ron_sim_generation();
 			if (!_ron_epoch.accept(generation, hrt_absolute_time(), input[1] == 0)) { return; }
 #endif
+			const hrt_abstime before = timed ? hrt_absolute_time() : 0;
 			ron_hil_step(_ron_sim_state, input, output);
+			const hrt_abstime after = timed ? hrt_absolute_time() : 0;
 #ifdef RON_UNIFIED
 			if (generation != ron_sim_generation()) { return; }
 #endif
@@ -2490,7 +2498,29 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 			mavlink_tunnel.payload_length = sizeof(output);
 			mavlink_tunnel.target_system = msg->sysid;
 			mavlink_tunnel.target_component = msg->compid;
+			// Optional little-endian timing trailer. The send duration can only
+			// travel in the next reply. Never carry it across episode resets.
+			if (timed) {
+				int queued = -1;
+#ifdef FIONWRITE
+				(void)ioctl(_mavlink.get_uart_fd(), FIONWRITE, (unsigned long)&queued);
+#endif
+				const uint32_t timing[] = {
+					static_cast<uint32_t>(received),
+					static_cast<uint32_t>(after - before),
+					static_cast<uint32_t>(queued),
+					input[1] != 0 && _ron_previous_seq == input[1] - 1 ? _ron_previous_send_us : UINT32_MAX,
+					static_cast<uint32_t>(hrt_absolute_time() - received)
+				};
+				static_assert(sizeof(output) + sizeof(timing) <= sizeof(mavlink_tunnel.payload));
+				memcpy(mavlink_tunnel.payload + sizeof(output), timing, sizeof(timing));
+				mavlink_tunnel.payload_length += sizeof(timing);
+			}
+
+			const hrt_abstime sending = timed ? hrt_absolute_time() : 0;
 			mavlink_msg_send_struct_target(_mavlink.get_channel(), TUNNEL, &mavlink_tunnel, msg->sysid);
+			_ron_previous_send_us = timed ? static_cast<uint32_t>(hrt_absolute_time() - sending) : UINT32_MAX;
+			_ron_previous_seq = input[1];
 		}
 		return;
 	}
