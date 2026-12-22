@@ -153,7 +153,6 @@ private:
 	Axis _axes[AxisCount]{};
 	DriverState _state{DriverState::Disarmed};
 	int _fd{-1};
-	int _tx_fd{-1};
 	hrt_abstime _last_control_update{0};
 	hrt_abstime _last_output_update{0};
 	hrt_abstime _state_transition_timestamp{0};

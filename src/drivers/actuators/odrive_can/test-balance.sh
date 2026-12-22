@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+bash test-can-handle.sh
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 rustc --edition 2024 --test -D warnings balance.rs -o "$work/tests"

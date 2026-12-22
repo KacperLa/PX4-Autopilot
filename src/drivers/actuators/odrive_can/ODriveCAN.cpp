@@ -79,19 +79,12 @@ bool ODriveCAN::open_can()
 		return false;
 	}
 
-	_fd = ::open("/dev/can0", O_RDONLY | O_NONBLOCK);
+	// NuttX can_write reads the per-open reader's msgalign. Only opens
+	// with read access initialize that state. Share one handle for RX/TX.
+	_fd = ::open("/dev/can0", O_RDWR | O_NONBLOCK);
 
 	if (_fd < 0) {
-		PX4_ERR("opening /dev/can0 for RX failed (%d)", errno);
-		return false;
-	}
-
-	_tx_fd = ::open("/dev/can0", O_WRONLY | O_NONBLOCK);
-
-	if (_tx_fd < 0) {
-		PX4_ERR("opening /dev/can0 for TX failed (%d)", errno);
-		::close(_fd);
-		_fd = -1;
+		PX4_ERR("opening /dev/can0 for RX/TX failed (%d)", errno);
 		return false;
 	}
 
@@ -109,11 +102,6 @@ void ODriveCAN::close_can()
 	if (_fd >= 0) {
 		::close(_fd);
 		_fd = -1;
-	}
-
-	if (_tx_fd >= 0) {
-		::close(_tx_fd);
-		_tx_fd = -1;
 	}
 }
 
@@ -238,7 +226,7 @@ void ODriveCAN::publish_battery(hrt_abstime now)
 
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
-	if (odrive_can::node_id(frame.id) >= 63 || _tx_fd < 0 || frame.id > 0x7ff || frame.length > 8) {
+	if (odrive_can::node_id(frame.id) >= 63 || _fd < 0 || frame.id > 0x7ff || frame.length > 8) {
 		return false;
 	}
 
@@ -250,7 +238,7 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 
 	const size_t length = CAN_MSGLEN(frame.length);
 	errno = 0;
-	const ssize_t count = ::write(_tx_fd, &message, length);
+	const ssize_t count = ::write(_fd, &message, length);
 	_last_write_result = count;
 
 	if (count != static_cast<ssize_t>(length)) {
@@ -583,7 +571,7 @@ void ODriveCAN::Run()
 
 	// NuttX file descriptors are task-group local. Open the CAN character
 	// device from the work queue that performs all subsequent I/O.
-	if (_fd < 0 || _tx_fd < 0) {
+	if (_fd < 0) {
 		if (!open_can()) {
 #ifdef RON_BALANCE
 			ScheduleOnInterval(4000, 500000);
