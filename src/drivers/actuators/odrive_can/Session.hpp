@@ -60,6 +60,24 @@ bool disarmed(uint64_t now, const Armed &a, const Status &s)
 	       && !a.kill && !a.lockdown && !a.termination && !a.in_esc_calibration_mode && !s.failsafe;
 }
 
+// Owned by the MAVLink sender. Receiver refreshes this only through a
+// generation token. No changes to stream configuration or persistent rates.
+struct QuietWindow {
+	uint32_t generation{};
+	uint64_t until{};
+	bool active(uint32_t current, uint32_t request, uint64_t now)
+	{
+		if (request && request == current) {
+			generation = current;
+			until = now + 100000;
+		}
+		if (!current || generation != current || now >= until) {
+			generation = 0;
+		}
+		return generation != 0;
+	}
+};
+
 // The receiver owns the Rust simulation state. Never carry it across driver
 // lifetimes, an authority loss or a quiet link. Step zero explicitly resets it.
 struct SimulationEpoch {

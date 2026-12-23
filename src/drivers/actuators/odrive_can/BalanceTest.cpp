@@ -471,6 +471,21 @@ TEST(Session, NoImplicitHardwareOrParameterEscalation)
 	}
 }
 
+TEST(Session, QuietTelemetryExpiresAndCannotCrossSessions)
+{
+	ron::QuietWindow q;
+	EXPECT_FALSE(q.active(0, 0, 0));
+	EXPECT_FALSE(q.active(2, 1, 1));
+	EXPECT_TRUE(q.active(2, 2, 2));
+	EXPECT_TRUE(q.active(2, 0, 100001));
+	EXPECT_FALSE(q.active(2, 0, 100002));
+	EXPECT_TRUE(q.active(2, 2, 100003));
+	EXPECT_FALSE(q.active(3, 0, 100004));
+	EXPECT_FALSE(q.active(3, 2, 100005));
+	EXPECT_TRUE(q.active(3, 3, 100006));
+	EXPECT_FALSE(q.active(0, 0, 100007));
+}
+
 TEST(Session, FastPollIsExplicitAndRestores)
 {
 	using ron::Session;

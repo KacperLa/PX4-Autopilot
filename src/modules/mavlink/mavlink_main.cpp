@@ -2919,6 +2919,9 @@ Mavlink::task_main(int argc, char *argv[])
 
 	_task_running.store(true);
 
+#ifdef RON_UNIFIED
+	ron::QuietWindow quiet_window{};
+#endif
 	while (!should_exit()) {
 		/* main loop */
 		px4_usleep(_main_loop_delay);
@@ -2975,8 +2978,25 @@ Mavlink::task_main(int argc, char *argv[])
 		lock_send();
 
 		const int64_t stream_margin = (get_main_loop_delay() / 10) * 3;
+#ifdef RON_UNIFIED
+		const uint32_t refresh = __atomic_exchange_n(&_ron_quiet, 0u, __ATOMIC_ACQ_REL);
+		const bool quiet = quiet_window.active(ron_sim_generation(), refresh, t);
+#endif
 
 		for (const auto &stream : _streams) {
+#ifdef RON_UNIFIED
+			if (quiet) {
+				switch (stream->get_id()) {
+				case MAVLINK_MSG_ID_ATTITUDE:
+				case MAVLINK_MSG_ID_ATTITUDE_QUATERNION:
+				case MAVLINK_MSG_ID_LOCAL_POSITION_NED:
+				case MAVLINK_MSG_ID_GLOBAL_POSITION_INT:
+				case MAVLINK_MSG_ID_VFR_HUD:
+				case MAVLINK_MSG_ID_VIBRATION:
+					continue;
+				}
+			}
+#endif
 			// skip the call when it would do nothing (most streams are not due on a given loop)
 			if (!stream->default_update_data() || !stream->not_due(t, stream_margin)) {
 				stream->update(t);

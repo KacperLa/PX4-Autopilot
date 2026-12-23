@@ -158,6 +158,9 @@ public:
 	void set_sending_all_parameters(bool sending) { _sending_all_parameters.store(sending); }
 
 	int get_uart_fd() const { return _uart_fd; }
+#ifdef RON_UNIFIED
+	void request_ron_quiet(uint32_t generation) { __atomic_store_n(&_ron_quiet, generation, __ATOMIC_RELEASE); }
+#endif
 
 	uint32_t get_system_id() const { return mavlink_system.sysid; }
 	int get_component_id() const { return mavlink_system.compid; }
@@ -675,6 +678,9 @@ private:
 	bool			_ftp_on{false};
 	bool			_use_software_mav_throttling{false};
 
+#ifdef RON_UNIFIED
+	uint32_t _ron_quiet{};
+#endif
 	int			_uart_fd{-1};
 
 	int			_baudrate{57600};

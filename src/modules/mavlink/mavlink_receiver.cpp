@@ -2475,8 +2475,12 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 	// Simulation only. No publication into vehicle or actuator topics.
 	const bool timed = mavlink_tunnel.payload_length == 53 && mavlink_tunnel.payload[52] == 1;
 
+	bool quiet = false;
+#ifdef RON_UNIFIED
+	quiet = memcmp(mavlink_tunnel.payload, "RHQ1", 4) == 0;
+#endif
 	if (mavlink_tunnel.payload_type == 0 && (mavlink_tunnel.payload_length == 52 || timed)
-	    && memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0) {
+	    && (quiet || memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0)) {
 		if (msg->magic == MAVLINK_STX && msg->sysid == 254 && msg->compid == 191
 		    && tunnel_target_system == mavlink_system.sysid && mavlink_tunnel.target_component == mavlink_system.compid
 		    && _mavlink.get_protocol() == Protocol::SERIAL && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
@@ -2486,6 +2490,10 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 #ifdef RON_UNIFIED
 			const uint32_t generation = ron_sim_generation();
 			if (!_ron_epoch.accept(generation, hrt_absolute_time(), input[1] == 0)) { return; }
+			if (quiet) {
+				memcpy(input, "RHI1", 4);
+				_mavlink.request_ron_quiet(generation);
+			}
 #endif
 			const hrt_abstime before = timed ? hrt_absolute_time() : 0;
 			ron_hil_step(_ron_sim_state, input, output);
