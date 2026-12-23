@@ -109,3 +109,61 @@ The CG comparison uses simulated ground truth. Feedback loss injects a stop
 flag, not a real dropped CAN frame. The tip test injects an external pitch
 torque. Validate masses, inertia, gearing, friction, motor limits, sensor noise,
 delays and fault behavior before relying on results for the physical robot.
+
+## Repeatable HIL latency checks
+
+Use the unified FMUv5 Ron image. With Ron supported, motor power isolated,
+and the Pixhawk disarmed, confirm simulation mode before running the client.
+The simulator requires exclusive access to the UART and viewer port. Keep
+the same physics model, gains, 250 Hz sample rate and 1 ms integration steps
+across runs. The simulator never selects the Pixhawk session.
+
+Run from this directory with RON_MODEL and MUJOCO_DIR set as above.
+
+```sh
+cargo test --locked --release
+cargo build --locked --release
+target/release/ron-sim check
+target/release/ron-sim hil-bench 2
+```
+
+Each cycle covers the six scenarios (10,204 replies). The benchmark stops
+on protocol or scenario failure and returns nonzero when its timing budget
+is exceeded. It reports nanoseconds using nearest-rank percentiles over
+all cycles. Targets are median below 2 ms, p99.9 below 3 ms, zero round trips
+above 4 ms, and zero replies later than 4 ms after the scheduled start.
+The latter includes scheduling delay. Sequence validation and the normal
+outstanding-request limit stay active. For a million-sample trial use 99
+cycles (1,010,196 samples, approximately 67 minutes). Keep the log, since
+the six CSV files roll over. A short pass does not establish long-run timing.
+
+### Independent experiments
+
+Change one setting per comparison. Repeat baseline runs between variants.
+
+* Set RON_HIL_NICE=-10 to request higher normal scheduling priority on
+  physics and receive threads only. The allowed range is -10 through 0.
+  This requires an appropriate nice limit (for example LimitNICE=-10 in a
+  system service running as ron-core). Leave the variable unset to inherit
+  the launcher's default. Avoid running the simulator as root.
+* RON_HIL_CPUS=5,4 binds physics to CPU 5 and the reader to CPU 4. Both
+  CPUs must be in the process's allowed set. It does not reserve the cores
+  against other tasks. Neither option changes the viewer threads.
+* On firmware with the quiet profile, RON_HIL_QUIET=1 sends RHQ1 instead
+  of RHI1 without increasing packet size. Only accepted simulation requests
+  on TELEM1 suppress periodic ATTITUDE, ATTITUDE_QUATERNION, LOCAL_POSITION_NED,
+  GLOBAL_POSITION_INT, VFR_HUD and VIBRATION. Stream parameters are untouched.
+  Normal service resumes after session invalidation or after 100 ms without
+  a refresh as observed by the sender. Older firmware ignores RHQ1.
+* With the new firmware, use the PX4 shell command
+  `odrive_can start sim fast-dma` in place of `odrive_can start sim` from
+  a stopped session. Check `odrive_can status`. The optional interval is
+  500 us instead of 1000 us. It affects the shared board RX DMA timer
+  during this session, so monitor CPU usage and other serial traffic too.
+  Revocation or stopping the module restores the original period. Stop
+  the simulator first, then `odrive_can stop` before selecting another session.
+* Keep RON_HIL_TIMING unset for budget checks. The diagnostic trailer adds
+  wire time. Use it separately to investigate queue depth and handler delay.
+
+The faster DMA and quiet options need a firmware update from 5556d96622.
+The Jetson scheduling options and benchmark work with that revision.

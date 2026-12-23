@@ -9,6 +9,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod benchmark;
+mod scheduling;
 mod view;
 unsafe extern "C" {
     fn load_plant(path: *const std::ffi::c_char) -> i32;
@@ -29,13 +31,14 @@ struct Arrival {
 }
 
 struct Board {
+    quiet: bool,
     timed: bool,
     link: Link,
     seq: u8,
     rx: mpsc::Receiver<Arrival>,
 }
 impl Board {
-    fn open(timed: bool) -> Result<Self> {
+    fn open(timed: bool, policy: scheduling::Scheduling) -> Result<Self> {
         let mut link = serialport::new("/dev/ttyTHS3", 921600)
             .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_millis(20))
@@ -44,9 +47,15 @@ impl Board {
         let reader = link.try_clone()?;
         link.set_timeout(Duration::ZERO)?;
         let (tx, rx) = mpsc::sync_channel(8);
+        let (ready, started) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("hil-rx".into())
             .spawn(move || {
+                let setup = policy.apply(true);
+                let failed = setup.is_err();
+                if ready.send(setup).is_err() || failed {
+                    return;
+                }
                 let mut background = None;
                 let mut read = PeekReader::new(std::io::BufReader::new(reader));
                 loop {
@@ -96,32 +105,17 @@ impl Board {
                     }
                 }
             })?;
+        started.recv_timeout(Duration::from_secs(2))??;
         Ok(Self {
             link,
             rx,
             seq: 0,
             timed,
+            quiet: env::var("RON_HIL_QUIET").as_deref() == Ok("1"),
         })
     }
     fn send(&mut self, s: &Sample) -> Result<()> {
-        let mut t = TUNNEL_DATA {
-            target_system: 1,
-            target_component: 1,
-            payload_length: 52,
-            ..Default::default()
-        };
-        // Sample's all-scalar 52-byte layout is checked by the controller.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                std::ptr::from_ref(s).cast::<u8>(),
-                t.payload.as_mut_ptr(),
-                52,
-            )
-        };
-        if self.timed {
-            t.payload[52] = 1;
-            t.payload_length = 53;
-        }
+        let t = request_packet(s, self.timed, self.quiet);
         mavlink::write_v2_msg(
             &mut self.link,
             MavHeader {
@@ -135,17 +129,49 @@ impl Board {
         Ok(())
     }
 }
+fn request_packet(s: &Sample, timed: bool, quiet: bool) -> TUNNEL_DATA {
+    let mut t = TUNNEL_DATA {
+        target_system: 1,
+        target_component: 1,
+        payload_length: 52,
+        ..Default::default()
+    };
+    // Sample's all-scalar 52-byte layout is checked by the controller.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            std::ptr::from_ref(s).cast::<u8>(),
+            t.payload.as_mut_ptr(),
+            52,
+        )
+    };
+    if quiet {
+        t.payload[..4].copy_from_slice(b"RHQ1");
+    }
+    if timed {
+        t.payload[52] = 1;
+        t.payload_length = 53;
+    }
+    t
+}
+
 fn main() -> Result<()> {
-    let mode = env::args().nth(1).unwrap_or_default();
-    ensure!(
-        matches!(mode.as_str(), "check" | "local" | "hil"),
-        "choose check, local or hil"
-    );
+    let args: Vec<_> = env::args().skip(1).collect();
+    let (mode, mut bench) = match args.as_slice() {
+        [mode] if matches!(mode.as_str(), "local" | "hil" | "check") => (mode.as_str(), None),
+        [mode, n] if mode == "hil-bench" => ("hil", Some(benchmark::Benchmark::new(n.parse()?)?)),
+        _ => anyhow::bail!("choose check, local, hil or hil-bench CYCLES"),
+    };
     let path = CString::new(env::var("RON_MODEL")?)?;
     ensure!(unsafe { load_plant(path.as_ptr()) } != 0, "wrong Ron model");
+    let policy = if mode == "hil" {
+        scheduling::Scheduling::from_env()?
+    } else {
+        Default::default()
+    };
     let mut board = if mode == "hil" {
         Some(Board::open(
             env::var("RON_HIL_TIMING").as_deref() == Ok("1"),
+            policy,
         )?)
     } else {
         None
@@ -155,6 +181,10 @@ fn main() -> Result<()> {
     } else {
         Some(view::start()?)
     };
+    // Spawn viewer threads before changing the main thread's scheduler.
+    if mode == "hil" {
+        policy.apply(false)?;
+    }
     let mut episode = 0;
     loop {
         let scenario = [
@@ -241,11 +271,19 @@ fn main() -> Result<()> {
                                     r.seq,
                                     replies
                                 );
-                                let us = at
-                                    .saturating_duration_since(requests[r.seq as usize])
-                                    .as_micros();
+                                let elapsed =
+                                    at.saturating_duration_since(requests[r.seq as usize]);
+                                let us = elapsed.as_micros();
+                                if let Some(budget) = bench.as_mut() {
+                                    budget.record(
+                                        elapsed,
+                                        at.saturating_duration_since(
+                                            start + Duration::from_millis(4 * u64::from(r.seq)),
+                                        ),
+                                    );
+                                }
                                 max_response = max_response.max(us);
-                                if us > 4000 {
+                                if elapsed > Duration::from_millis(4) {
                                     missed += 1
                                 }
                                 trace.push((r, us, background, profile, k));
@@ -330,10 +368,17 @@ fn main() -> Result<()> {
                     background,
                 } = b.rx.recv_timeout(Duration::from_millis(12))?;
                 ensure!(r.seq == replies, "last HIL packet out of sequence");
-                let us = at
-                    .saturating_duration_since(requests[r.seq as usize])
-                    .as_micros();
-                if us > 4000 {
+                let elapsed = at.saturating_duration_since(requests[r.seq as usize]);
+                let us = elapsed.as_micros();
+                if let Some(budget) = bench.as_mut() {
+                    budget.record(
+                        elapsed,
+                        at.saturating_duration_since(
+                            start + Duration::from_millis(4 * u64::from(r.seq)),
+                        ),
+                    );
+                }
+                if elapsed > Duration::from_millis(4) {
                     missed += 1
                 }
                 max_response = max_response.max(us);
@@ -380,7 +425,7 @@ fn main() -> Result<()> {
             "{scenario} peak={peak:.4} final={:.5} x={:.3} trip={trip} slow_ticks={late} max_lag_us={worst}",
             v[0], v[8]
         );
-        if mode == "check" {
+        if mode == "check" || bench.is_some() {
             ensure!(
                 match scenario {
                     "feedback loss" => trip == 2,
@@ -389,11 +434,14 @@ fn main() -> Result<()> {
                 },
                 "scenario failed: {scenario}"
             );
-            if episode == 5 {
+            if mode == "check" && episode == 5 {
                 return Ok(());
             }
         }
         episode += 1;
+        if bench.as_ref().is_some_and(|b| b.complete(episode)) {
+            return bench.take().unwrap().finish();
+        }
     }
 }
 
@@ -415,6 +463,25 @@ fn decode_timing(bytes: &[u8]) -> [i64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quiet_uses_existing_packet_size_and_preserves_sensor_bytes() {
+        let sample = Sample {
+            magic: *b"RHI1",
+            seq: 1234,
+            lean: 0.3,
+            inhibit: 1,
+            ..Default::default()
+        };
+        for timed in [true, false] {
+            let original = request_packet(&sample, timed, false);
+            let quiet = request_packet(&sample, timed, true);
+            assert_eq!(&original.payload[..4], b"RHI1");
+            assert_eq!(&quiet.payload[..4], b"RHQ1");
+            assert_eq!(original.payload[4..], quiet.payload[4..]);
+            assert_eq!(original.payload_length, quiet.payload_length);
+            assert_eq!(quiet.payload_length, 52 + u8::from(timed));
+        }
+    }
     #[test]
     fn timing_preserves_wrap_and_marks_missing_fields() {
         let bytes = [u32::MAX, 2, u32::MAX, u32::MAX, 11]
