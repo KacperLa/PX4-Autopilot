@@ -30,7 +30,29 @@ struct Arrival {
     background: Option<(Instant, u32)>,
 }
 
+fn hil_baud(value: Option<&str>) -> Result<u32> {
+    match value {
+        None | Some("921600") => Ok(921600),
+        Some("1500000") => Ok(1500000),
+        Some("2000000") => Ok(2000000),
+        _ => anyhow::bail!("unsupported RON_HIL_BAUD"),
+    }
+}
+
+fn process_cpu() -> std::io::Result<Duration> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes one timespec to the provided storage.
+    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+}
+
 struct Board {
+    loads: mpsc::Receiver<u16>,
     quiet: bool,
     timed: bool,
     link: Link,
@@ -39,10 +61,14 @@ struct Board {
 }
 impl Board {
     fn open(timed: bool, policy: scheduling::Scheduling) -> Result<Self> {
-        let mut link = serialport::new("/dev/ttyTHS3", 921600)
+        let setting = env::var_os("RON_HIL_BAUD");
+        let baud = hil_baud(setting.as_ref().map(|v| v.to_str().unwrap_or("")))?;
+        let mut link = serialport::new("/dev/ttyTHS3", baud)
             .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_millis(20))
             .open()?;
+        ensure!(link.baud_rate()? == baud, "serial rate readback mismatch");
+        let (load_tx, loads) = mpsc::sync_channel(64);
         // Block only the reader. Keep writes fail-fast if the UART queue is full.
         let reader = link.try_clone()?;
         link.set_timeout(Duration::ZERO)?;
@@ -79,6 +105,11 @@ impl Board {
                     if h.system_id != 1 || h.component_id != 1 {
                         continue;
                     }
+                    if let MavMessage::SYS_STATUS(status) = &msg
+                        && status.load <= 1000
+                    {
+                        let _ = load_tx.try_send(status.load);
+                    }
                     if let MavMessage::TUNNEL(t) = msg {
                         if t.target_system != 254
                             || t.target_component != 191
@@ -107,6 +138,7 @@ impl Board {
             })?;
         started.recv_timeout(Duration::from_secs(2))??;
         Ok(Self {
+            loads,
             link,
             rx,
             seq: 0,
@@ -209,6 +241,7 @@ fn main() -> Result<()> {
         let mut trace = Vec::with_capacity(2000);
         let mut timing = Vec::with_capacity(2000);
         let mut v = [0.; 9];
+        let cpu_start = process_cpu()?;
         let start = Instant::now();
         for n in 0..2000u32 {
             unsafe { measure(v.as_mut_ptr()) };
@@ -385,6 +418,18 @@ fn main() -> Result<()> {
                 trace.push((r, us, background, profile, 4 * requests.len() as u32));
                 replies += 1;
             }
+            let wall = start.elapsed().as_secs_f64();
+            let cpu = process_cpu()?.saturating_sub(cpu_start).as_secs_f64();
+            let mut count = 0u32;
+            let mut load = 0u32;
+            for v in b.loads.try_iter() {
+                load += u32::from(v);
+                count += 1;
+            }
+            eprintln!(
+                "CPU jetson_core_pct={:.3} px4_permille_sum={load} px4_samples={count}",
+                100. * cpu / wall
+            );
             use std::io::Write;
             let mut csv = std::io::BufWriter::new(std::fs::File::create(format!(
                 "target/hil-{}.csv",
@@ -463,6 +508,13 @@ fn decode_timing(bytes: &[u8]) -> [i64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn baud_is_explicit_and_bounded() {
+        assert_eq!(hil_baud(None).unwrap(), 921600);
+        assert_eq!(hil_baud(Some("2000000")).unwrap(), 2000000);
+        assert_eq!(hil_baud(Some("1500000")).unwrap(), 1500000);
+        assert!(hil_baud(Some("0")).is_err());
+    }
     #[test]
     fn quiet_uses_existing_packet_size_and_preserves_sensor_bytes() {
         let sample = Sample {
