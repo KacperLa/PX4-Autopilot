@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod bench;
+pub mod odometry;
 #[cfg(ron_hil)]
 pub mod hil;
 

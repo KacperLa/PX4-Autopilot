@@ -78,6 +78,7 @@ void LoggedTopics::add_default_topics()
 	add_optional_topic("ron_balance_status", 20);
 	add_topic("ron_balance_trace", 0);
 	add_optional_topic("ron_drive_status", 100);
+	add_optional_topic("ron_odometry", 20);
 	add_topic("failure_detector_status", 100);
 	add_topic("failsafe_flags");
 	add_optional_topic("follow_target", 500);
@@ -683,6 +684,7 @@ bool LoggedTopics::initialize_logged_topics(SDLogProfileMask profile)
 		add_topic("ron_balance_trace", 0);
 		add_topic("ron_balance_status", 0);
 		add_topic("ron_drive_status", 0);
+		add_topic("ron_odometry", 0);
 		add_topic("actuator_test", 0);
 		add_topic("wheel_encoders", 0);
 		add_topic("actuator_armed", 0);

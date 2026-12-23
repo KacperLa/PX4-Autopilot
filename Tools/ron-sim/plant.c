@@ -27,7 +27,7 @@ int load_plant(const char *path) {
 }
 void reset_plant(double lean) {
     mj_resetData(m,d);
-    d->qpos[2]=.1651;
+    d->qpos[2]=m->qpos0[2];
     d->qpos[3]=cos(lean/2);
     d->qpos[5]=sin(lean/2);
     mj_forward(m,d);

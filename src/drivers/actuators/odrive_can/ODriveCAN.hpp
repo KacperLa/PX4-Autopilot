@@ -36,6 +36,8 @@
 #include "CANSimple.hpp"
 #ifdef RON_BALANCE
 #include "Balance.hpp"
+#include "Odometry.hpp"
+#include <uORB/topics/ron_odometry.h>
 #include <uORB/topics/ron_balance_trace.h>
 #include "DriveDiagnostics.hpp"
 #include "WheelJournal.hpp"
@@ -110,6 +112,9 @@ private:
 	bool session_disarmed();
 #endif
 	void balance();
+	void update_odometry();
+	ron::Odometry _odom{};
+	uORB::Publication<ron_odometry_s> _odom_pub{ORB_ID(ron_odometry)};
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
 	ron::Bench _bench{};
@@ -211,6 +216,8 @@ private:
 		(ParamFloat<px4::params::ODRV_BAL_KY>) _param_ky,
 		(ParamFloat<px4::params::ODRV_BAL_TRIM>) _param_trim,
 		(ParamFloat<px4::params::ODRV_BAL_VMAX>) _param_speed_limit,
+		(ParamFloat<px4::params::ODRV_OD_RADIUS>) _param_radius,
+		(ParamFloat<px4::params::ODRV_OD_TRACK>) _param_track,
 		(ParamInt<px4::params::ODRV_BAL_DIR_R>) _param_right_sign,
 		(ParamInt<px4::params::ODRV_BAL_DIR_L>) _param_left_sign,
 		(ParamInt<px4::params::ODRV_NODE_R>) _param_node_right,

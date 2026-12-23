@@ -126,7 +126,7 @@ pub unsafe extern "C" fn ron_advisory(dwell: &mut [u32; 3], s: &Sample, r: &Repl
     let mut bits = 0;
     // Raw left encoder sign is reversed. Check rolling kinematics separately
     // from yaw tracking: a pivot around a blocked wheel can satisfy kinematics.
-    let expected = -(s.right + s.left) * (core::f32::consts::TAU * 0.1651 / 0.4);
+    let expected = -(s.right + s.left) * (core::f32::consts::TAU * 0.0885 / 0.235);
     let blocked = |this: f32, other: f32, effort: f32| {
         s.yaw.abs() < 0.15
             && (s.yaw_rate - s.yaw).abs() > 0.45

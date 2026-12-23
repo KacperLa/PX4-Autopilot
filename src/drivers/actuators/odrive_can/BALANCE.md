@@ -271,3 +271,20 @@ See BalanceWire.hpp and Tools/ron-link/src/drive.rs. RCL1 uses <4sQBB>
 with the report timestamp and right/left node IDs. Source and target IDs
 follow the same rules as RCG1. IDs do not authenticate commands.
 Protocol reference [ODrive 0.5.6 CANSimple](https://github.com/odriverobotics/ODrive/blob/fw-v0.5.6/Firmware/communication/can/can_simple.cpp).
+
+## Wheel odometry
+
+The read-only Rust estimator runs after control in the CAN feedback path.
+ODRV_OD_RADIUS defaults to 0.0885 m and ODRV_OD_TRACK to 0.235 m. Zero
+disables estimation. Assumes one encoder revolution per wheel revolution
+and uses the balance direction signs. Forward lean adds to relative
+wheel travel. Attitude yaw increments rotate each arc into the local
+forward/left frame. The independent differential wheel yaw is diagnostic.
+
+ron_odometry is local to the driver session. Ignore invalid or stale data
+and start a new alignment when segment_start changes or PX4 restarts.
+The first matched pair seeds the origin. Loss of feedback, attitude resets
+and implausible encoder jumps break continuity. Check timestamp_sample
+against PX4 boot time even when publication stops. Encoder times are CAN
+receipt times. The yaw residual is not calibrated uncertainty. This topic
+is logged locally and has no authority over torque or navigation.

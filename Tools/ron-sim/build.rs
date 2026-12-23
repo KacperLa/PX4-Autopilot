@@ -9,6 +9,7 @@ fn main() {
     let driver = "../../src/drivers/actuators/odrive_can";
     for file in [
         "VirtualDrive.hpp",
+        "Odometry.hpp",
         "CANSimple.hpp",
         "DriveDiagnostics.hpp",
         "BalanceGate.hpp",

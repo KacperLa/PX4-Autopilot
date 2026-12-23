@@ -542,3 +542,27 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 		enter_fault("bench CAN write", 10);
 	}
 }
+
+// Run after control. No feedback into the control or arming paths.
+void ODriveCAN::update_odometry()
+{
+	vehicle_attitude_s attitude{};
+	_attitude_sub.copy(&attitude);
+	const hrt_abstime now = hrt_absolute_time();
+	const matrix::Quatf q(attitude.q);
+	const float norm = q.norm_squared();
+	const bool ok = ron::finite_float(norm) && norm > 0.99f && norm < 1.01f;
+	const matrix::Eulerf euler(ok ? q : matrix::Quatf(1.f, 0.f, 0.f, 0.f));
+	const ron::OdomSample sample{
+		_axes[0].encoder_timestamp, _axes[1].encoder_timestamp, attitude.timestamp_sample,
+		_axes[0].encoder.position_turns, _axes[1].encoder.position_turns,
+		euler.theta(), euler.psi(), _param_radius.get(), _param_track.get(),
+		_param_right_sign.get(), _param_left_sign.get(), attitude.quat_reset_counter,
+		uint32_t(ok && fabsf(euler.phi()) < 1.3f && axes_ready(now))
+	};
+	ron_odometry_s message{};
+
+	if (_odom.update(now, sample, message)) {
+		_odom_pub.publish(message);
+	}
+}

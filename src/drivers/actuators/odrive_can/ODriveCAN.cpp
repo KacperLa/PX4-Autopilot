@@ -669,6 +669,7 @@ void ODriveCAN::Run()
 	const hrt_abstime now = hrt_absolute_time();
 #ifdef RON_BALANCE
 	balance();
+	update_odometry();
 	// Keep ordinary battery telemetry after the control path. A diagnostic
 	// request must never be the only thing feeding an active axis watchdog.
 	const bool poll_bus = _state == DriverState::Active && _last_control_update == _balance_tick;

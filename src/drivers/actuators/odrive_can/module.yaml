@@ -329,3 +329,23 @@ parameters:
         default: 0
         min: 0
         max: 2
+
+      ODRV_OD_RADIUS:
+        description:
+          short: Effective rolling radius, zero disables odometry
+        type: float
+        unit: m
+        decimal: 5
+        default: 0.0885
+        min: 0
+        max: 1
+
+      ODRV_OD_TRACK:
+        description:
+          short: Wheel center spacing, zero disables odometry
+        type: float
+        unit: m
+        decimal: 5
+        default: 0.235
+        min: 0
+        max: 2

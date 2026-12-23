@@ -3,6 +3,7 @@ use super::*;
 use std::f64::consts::{PI, TAU};
 
 unsafe extern "C" {
+    fn virtual_odometry(seq: u32, pitch: f32, yaw: f32, out: *mut f32) -> i32;
     fn virtual_step(packet: *mut u8);
     fn trajectory(v: *mut f64);
     fn reset_reference() -> i32;
@@ -234,6 +235,14 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         "ramp" => 3000,
         _ => 1000,
     };
+    let compare = wire.is_none() && matches!(case, "circle" | "square" | "reverse" | "ramp");
+    let mut gyro_heading = 0.;
+    let mut prev_rate = 0.;
+    let mut sum_sq = 0.;
+    let mut worst = 0f64;
+    let mut yaw_error = 0f64;
+    let mut distance = 0.;
+    let mut last_xy = (0., 0.);
     for n in 0..count {
         let start = Instant::now();
         unsafe {
@@ -274,13 +283,14 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         let (speed, yaw) = match case {
             "arm-delay" | "arm-drop" => (0., 0.),
             "turn-push" => (0.25 * ramp(0.25, 3.5), 1.9 * ramp(0.5, 3.5)),
-            "reverse" => (0.3 * (ramp(1., 5.) - ramp(6., 10.)), 0.),
-            "circle" => (0.45 * ramp(1., 18.), TAU / 16. * ramp(1., 18.)),
+            "ramp" => (0.545 * ramp(0.25, 5.), 0.),
+            "reverse" => (0.545 * (ramp(1., 5.) - ramp(6., 10.)), 0.),
+            "circle" => (0.812 * ramp(1., 18.), TAU / 16. * ramp(1., 18.)),
             "square" => {
                 let side = (time / 10.).floor().min(3.);
                 let t = side * 10.;
                 (
-                    0.3 * ramp(t + 0.5, t + 5.),
+                    0.513 * ramp(t + 0.5, t + 5.),
                     PI / 6. * ramp(t + 5.5, t + 9.5),
                 )
             }
@@ -288,7 +298,7 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         };
         let target = speed;
         let speed = if matches!(case, "circle" | "square" | "reverse" | "ramp") {
-            speed + 2.0 * (target - last_target) * 250.
+            speed + 1.25 * (target - last_target) * 250.
         } else {
             target
         };
@@ -309,7 +319,7 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         ensure!(ref_state.iter().all(|x| x.is_finite()));
         if first.is_none() {
             divergence = divergence.max((ref_state[4] - v[4]).abs());
-            slip = slip.max((v[4] + (v[5] + v[6]) * TAU * 0.1651 / 0.4).abs());
+            slip = slip.max((v[4] + (v[5] + v[6]) * TAU * 0.0885 / 0.235).abs());
         }
         let idx = n as usize % history.len();
         let compensation = match case {
@@ -359,6 +369,26 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         } else {
             unsafe { virtual_step(t.payload.as_mut_ptr()) }
         };
+        if compare {
+            // Integrate simulated body gyro, never feed ground-truth heading or XY to PX4.
+            let rate = (v[4] * v[2].cos() - v[1] * v[2].sin()) / v[0].cos();
+            gyro_heading += (prev_rate + rate) * 0.002;
+            prev_rate = rate;
+            let mut out = [0f32; 3];
+            let yaw = (gyro_heading + PI).rem_euclid(TAU) - PI;
+            let valid = unsafe { virtual_odometry(n, -s.lean, yaw as f32, out.as_mut_ptr()) };
+            ensure!(valid == i32::from(n != 0), "invalid odometry at {n}");
+            if n != 0 {
+                let err = (pose[0] - out[0] as f64).hypot(pose[1] + out[1] as f64);
+                let angle = ((pose[2] + out[2] as f64 + PI).rem_euclid(TAU) - PI).abs();
+                ensure!(err.is_finite() && angle.is_finite());
+                worst = worst.max(err);
+                sum_sq += err * err;
+                yaw_error = yaw_error.max(angle);
+                distance += (pose[0] - last_xy.0).hypot(pose[1] - last_xy.1);
+                last_xy = (pose[0], pose[1]);
+            }
+        }
         let p = &t.payload;
         ensure!(&p[..4] == b"RVO1" && word(p, 4) == n, "sequence mismatch");
         let r = unsafe { p.as_ptr().cast::<Reply>().read_unaligned() };
@@ -374,7 +404,22 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
                 first = Some((n, r.trip));
                 latched = Some(report);
             }
-            ensure!(latched == Some(report), "fault evidence changed");
+            // A physical jam can trip the controller before the drive reports its own error.
+            // Preserve the original trip, and check the CAN evidence independently every tick.
+            if case.starts_with("jam-fault") {
+                let side = usize::from(case.ends_with("left"));
+                let mut expected = [0; 4];
+                if n >= 500 {
+                    expected[side] = 1;
+                    expected[side + 2] = 64;
+                }
+                ensure!(
+                    report == expected && first.is_some_and(|(_, code)| code == r.trip),
+                    "jam changed original trip or lost wheel fault at {n}"
+                );
+            } else {
+                ensure!(latched == Some(report), "fault evidence changed");
+            }
         }
         if r.warnings & 0x300 != 0 && alarm.is_none() {
             alarm = Some((n, usize::from(r.warnings & 0x200 != 0)));
@@ -446,6 +491,16 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         "{case} x={:.3} y={:.3} yaw={heading:.3} peak={peak:.3} max={xmax:.2}/{ymax:.2} speed={:.3} trip={first:?} report={latched:?} jam={jam_speed:.3} alarm={alarm:?} trap={excursion:.3}/{trap_encoder:.3} dev={divergence:.2} slip={slip:.3} mismatch={inconsistency:?} late={late}",
         pose[0], pose[1], v[5]
     );
+    if compare {
+        let rms = (sum_sq / (count - 1) as f64).sqrt();
+        println!(
+            "{case} odometry distance={distance:.4}m rms={rms:.6}m peak={worst:.6}m yaw_peak={yaw_error:.6}rad"
+        );
+        ensure!(
+            worst < 0.05 && yaw_error < 0.02,
+            "odometry departed from simulated route"
+        );
+    }
     ensure!(motion);
     if matches!(case, "circle" | "square" | "reverse" | "ramp") {
         ensure!(
@@ -484,6 +539,12 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         "tip" => ensure!(matches!(first, Some((500..=600, 3 | 4))) && peak > 0.5),
         "trap-left" | "trap-right" => {
             ensure!(excursion < 0.03 && divergence > 0.4 && alarm.is_some())
+        }
+        "jam-fault-left" | "jam-fault-right" => {
+            ensure!(
+                matches!(first, Some((450..=499, 3)) | Some((500, 2))),
+                "wrong cutoff timing or reason"
+            );
         }
         "jam-left" | "jam-right" => {
             let i = usize::from(case.ends_with("left"));

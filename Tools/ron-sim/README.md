@@ -179,7 +179,7 @@ The Jetson scheduling options and benchmark work with that revision.
 With the model and MuJoCo environment above, run `cargo run --locked --release -- suite fault-right`
 for one offline case or omit the case name for all cases. See CASES in
 src/scenarios.rs. The full suite returns failure for unmet expectations,
-including the two known trapped-wheel advisory misses. Keep those visible.
+including the two known jam advisory misses. Keep those visible.
 A physical fall after torque cutoff is expected. Assertions check the first
 trip step, both torque outputs and retained evidence through healthy feedback.
 The four path cases check motion and stopping with simulation-specific speed
@@ -219,3 +219,18 @@ recorder. When the variable is set, connection failure stops the client.
 No serial fallback is attempted. The timed and quiet profiling extensions
 remain direct-only. Unset the variable only for legacy direct use with
 the standalone node stopped. Never run both UART clients together.
+
+## Local odometry regression
+
+Run the offline suite separately for ramp, reverse, circle and square. The
+host harness captures the same Rust estimate and message field mapping used
+by the driver, before uORB transport. It uses decoded virtual encoder turns,
+simulated pitch and integrated body gyro. Only the scorer reads reference
+XY and heading. Each 4 ms sample after initialization must be valid with
+position error under 5 cm and heading error under 0.02 rad. These are
+simulation regression limits. They do not bound real drift. HIL does not
+yet transport odometry.
+
+Use the matching freebase XML with 177 mm tires and 235 mm center spacing.
+The torso capsule radius is a 65 mm approximation for floor clearance.
+Simulated inertia, slip and IMU noise still need hardware validation.

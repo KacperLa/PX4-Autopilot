@@ -261,6 +261,7 @@ set(msg_files
 	RonBalanceStatus.msg
 	RonBalanceTrace.msg
 	RonDriveStatus.msg
+	RonOdometry.msg
 	RonDriveClear.msg
 	RonBalanceSetpoint.msg
 	WheelEncoders.msg
