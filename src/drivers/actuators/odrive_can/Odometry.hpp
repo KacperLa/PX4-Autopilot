@@ -47,3 +47,20 @@ bool Odometry::update(uint64_t now, const OdomSample &sample, Message &m)
 	return true;
 }
 }
+
+#include <cstring>
+namespace ron
+{
+template<class M>
+inline void encode_odom(const M &m, uint8_t *p)
+{
+	memcpy(p, "ROM1", 4);
+	memcpy(p + 4, &m.timestamp, 8);
+	memcpy(p + 12, &m.timestamp_sample, 8);
+	memcpy(p + 20, &m.segment_start, 8);
+	const float values[]{m.x_m, m.y_m, m.yaw_rad, m.speed_m_s, m.yaw_rate_rad_s, m.wheel_yaw_delta_rad, m.yaw_residual_rad};
+	memcpy(p + 28, values, sizeof(values));
+	const uint32_t valid = m.valid;
+	memcpy(p + 56, &valid, 4);
+}
+}

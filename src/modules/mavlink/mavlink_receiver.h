@@ -96,6 +96,8 @@
 #include <uORB/topics/log_message.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #ifdef RON_UNIFIED
+#include <drivers/actuators/odrive_can/Odometry.hpp>
+#include <uORB/topics/ron_odometry.h>
 #include <drivers/actuators/odrive_can/Session.hpp>
 #include <drivers/actuators/odrive_can/VirtualDrive.hpp>
 #endif
@@ -187,6 +189,8 @@ private:
 #ifdef RON_UNIFIED
 	ron::SimulationEpoch _ron_epoch{};
 	ron::VirtualDrive _ron_virtual{};
+	ron::Odometry _ron_odom{};
+	bool _ron_with_odom{};
 	bool _ron_bus_mode{};
 #endif
 #endif

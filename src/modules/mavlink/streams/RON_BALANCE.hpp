@@ -1,4 +1,6 @@
 #pragma once
+#include <uORB/topics/ron_odometry.h>
+#include <drivers/actuators/odrive_can/Odometry.hpp>
 #include <uORB/topics/ron_balance_trace.h>
 #include <uORB/topics/ron_drive_status.h>
 
@@ -15,7 +17,7 @@ public:
 	uint16_t get_id() override { return get_id_static(); }
 	unsigned get_size() override
 	{
-		return _sub.advertised() ? 2 * (MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES) : 0;
+		return _sub.advertised() ? 3 * (MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES) : 0;
 	}
 
 private:
@@ -23,6 +25,7 @@ private:
 	uORB::Subscription _sub{ORB_ID(ron_balance_status)};
 
 	uORB::Subscription _drive{ORB_ID(ron_drive_status)};
+	uORB::Subscription _odom{ORB_ID(ron_odometry)};
 	unsigned _side{0};
 	bool _trace_next{false};
 	uORB::Subscription _trace{ORB_ID(ron_balance_trace)};
@@ -65,6 +68,14 @@ private:
 			}
 		}
 
+		ron_odometry_s odom{};
+		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
+		    && _odom.update(&odom) && hrt_elapsed_time(&odom.timestamp) < 120000) {
+			memset(packet.payload, 0, sizeof(packet.payload));
+			packet.payload_length = 60;
+			ron::encode_odom(odom, packet.payload);
+			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+		}
 		return true;
 	}
 };
