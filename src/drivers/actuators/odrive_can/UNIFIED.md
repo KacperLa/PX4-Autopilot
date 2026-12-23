@@ -63,8 +63,8 @@ or heartbeat data prevents a valid shadow calculation. The drive must
 already be idle. Shadow cannot idle it, clear faults or request missing
 telemetry. Only the dedicated recovery session accepts a clear.
 Read-only CAN means no application writes. It does not mean electrical
-listen-only mode at the transceiver. A revoked physical session may keep
-requesting zero and idle until stopped. Treat unacknowledged writes as
+listen-only mode at the transceiver. A revoked motion session requests zero and idle once.
+The driver checks each subsequent idle acknowledgement separately. Treat unacknowledged writes as
 unknown drive state. Retain the independent ODrive watchdog and cutoff.
 
 Simulation and shadow revoke on loss of disarmed authority. After an
@@ -75,6 +75,47 @@ driver grants a nonzero generation. New sessions and gaps over 100 ms
 require step zero. Stale packets cannot seed the next controller state.
 Simulation never automatically switches to a physical mode. The simulator
 exits on missed or invalid replies and never substitutes local control.
+
+## Driver liveness and motion authority
+
+These are separate decisions. A controller failure revokes motion authority.
+An unresponsive drive loses all addressed traffic for the session. A
+responsive, idle drive can keep its watchdog fed even with a fault latched.
+
+```mermaid
+flowchart TD
+    H[Healthy motion session] -->|Controller, mixer or drive fault| F[Latch fault and revoke motion]
+    H -->|Link failure on either axis| F
+    F --> Z[Request zero and idle on both once]
+    Z --> C{Check each axis separately}
+    C -->|Fresh idle heartbeat and responsive link| P[Continue error queries while idle]
+    C -->|Missing response or idle timeout| I[Block all traffic to that axis]
+    I --> W[Drive watchdog can expire]
+    P -->|Lost communication| I
+    P -->|Explicit recovery session and clear| V{Both fresh healthy idle heartbeats?}
+    V -->|Yes| D[Disarmed idle]
+    V -->|No| L[Remain faulted]
+    D -->|New authorized session required| H
+```
+
+In hardware, bench, query and recovery sessions the CAN work item requests
+GetMotorError from each communicating axis every 100 ms. The driver
+uses the response timestamp independently of the error bits. Faults still
+inhibit motion. The same check covers the inactive wheel during a bench
+pulse. Monitor, shadow and simulation never send physical queries. No
+traffic is guaranteed while the driver is stopped or between sessions.
+
+Initial timing choices for the 250 ms watchdog on Ron (pending bench
+validation) are 200 ms for initial acquisition, 30 ms maximum encoder age,
+150 ms maximum heartbeat age, 80 ms for an error response and 150 ms for
+a fresh idle heartbeat after stop. A missing reply, a failed query write
+or stale feedback isolates that axis until session restart. A late reply
+does not resume polling. A CAN write does not confirm delivery. Idle
+confirms the reported drive state, not mechanical standstill. Legacy
+CANSimple has no request sequence field. Use one CAN master and no
+unsolicited GetMotorError stream. Unrelated addressed CAN traffic or
+USB feeds can prevent watchdog expiry. The watchdog timeout starts at
+the last feed, not at the original failure. Retain the physical cutoff.
 
 ## Operator recovery (one dual-axis ODrive)
 

@@ -7,6 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "CANSimple.hpp"
 #include "Session.hpp"
+#include "DriveLink.hpp"
 #include "DiagnosticRequest.hpp"
 #include <cassert>
 #include <deque>
@@ -61,6 +62,8 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 struct ODriveCAN {
 	ron::Session _session{ron::Session::Hardware};
 	bool _revoked{}, _clear_window{};
+	ron::DriveLink _link[2]{};
+	void service_links(uint64_t) {}
 	uint8_t configured_node(unsigned n) const { return n; }
 	unsigned _rx_frame_count{};
 	static constexpr unsigned AxisCount = 2;
@@ -134,6 +137,24 @@ int main() {
 		assert(!driver.transmit(odrive_can::set_input_torque(0, 1.f)));
 		driver._fd = -1;
 	}
+	driver._session = ron::Session::Hardware;
+	driver._revoked = true;
+	assert(driver.open_can());
+	driver._link[0].isolated = true;
+	driver._link[1].stopping = 1;
+	for(unsigned id=0;id<64;++id) {
+		for(unsigned size:{0u,4u,8u}) for(bool remote:{false,true})
+			assert(!driver.transmit({uint16_t(id),uint8_t(size),{},remote}));
+	}
+	driver._link[1].stopping=0;
+	for(unsigned id=0;id<64;++id) {
+		assert(driver.transmit({uint16_t(id),8,{},true}) == (id==35));
+		assert(!driver.transmit({uint16_t(id),8,{},false}));
+	}
+	assert(!driver.send_zero_and_idle());
+	driver._link[0]={};
+	driver._revoked=false;
+	driver.close_can();
 	driver._session = ron::Session::Shadow;
 	assert(driver.open_can() && last_access == O_RDONLY);
 	assert(!driver.transmit(frame));
@@ -141,7 +162,7 @@ int main() {
 	assert(!driver.transmit(odrive_can::get_bus_voltage_current(0)));
 	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
 	driver.close_can();
-	assert(writes == 6 && opens == 3 && closes == 3);
+	assert(writes == 7 && opens == 4 && closes == 4);
 	for (auto session : {ron::Session::Monitor, ron::Session::Query, ron::Session::Recover}) {
 		driver._session = session;
 		assert(driver.open_can() && last_access == O_RDWR);

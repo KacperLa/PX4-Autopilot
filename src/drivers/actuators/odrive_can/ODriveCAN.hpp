@@ -43,6 +43,7 @@
 #include "WheelJournal.hpp"
 #ifdef RON_UNIFIED
 #include "Session.hpp"
+#include "DriveLink.hpp"
 #include "ControlSample.hpp"
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/ron_control_sample.h>
@@ -111,6 +112,9 @@ private:
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
+	ron::DriveLink _link[AxisCount]{};
+	void service_links(hrt_abstime now);
+	void stop_once();
 	bool _clear_window{}; // Only during the guarded board-wide clear.
 	bool _fast_dma{};
 	ron::SimulationPoll _poll{};

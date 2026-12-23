@@ -35,8 +35,7 @@ void ODriveCAN::balance()
 	}
 	if (_session == ron::Session::Hardware && disarmed &&
 	    (_state != DriverState::Disarmed || !ron::disarmed(now, armed, status))) {
-		send_zero_and_idle();
-		_revoked = true;
+		stop_once();
 		return;
 	}
 #endif
@@ -55,9 +54,11 @@ void ODriveCAN::balance()
 	}
 
 	if (disarmed) {
+#ifndef RON_UNIFIED
 		if (_state != DriverState::Disarmed || now - _last_idle_command >= IdleRepeatUs) {
 			send_zero_and_idle();
 		}
+#endif
 
 		_state = DriverState::Disarmed;
 		_saw_disarm = true;
@@ -88,7 +89,7 @@ void ODriveCAN::balance()
 
 #ifdef RON_UNIFIED
 	if (!ron::compatible(_session, _param_balance.get(), _param_bal_shdw.get())) {
-		send_zero_and_idle();
+		stop_once();
 		_revoked = true;
 		return;
 	}
@@ -204,10 +205,10 @@ void ODriveCAN::balance()
 void ODriveCAN::revoke_pipeline()
 {
 	_pending = false;
-	_revoked = true;
 	_dwell = {};
 	_shadow = {};
 	enter_fault("missing or invalid controller/mixer reply", 11);
+	_revoked = true;
 	diagnostics(hrt_absolute_time(), false);
 }
 
@@ -292,9 +293,11 @@ void ODriveCAN::finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool 
 		_reset_counter = attitude.quat_reset_counter;
 
 	} else if (gate == ron::Gate::Wait || _state == DriverState::FaultLatched) {
+#ifndef RON_UNIFIED
 		if (now - _last_idle_command >= IdleRepeatUs) {
 			send_zero_and_idle();
 		}
+#endif
 
 		if (!feedback || !upright || !both_idle || attitude.quat_reset_counter != _reset_counter) {
 			_dwell = {};
@@ -435,7 +438,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
 #ifdef RON_UNIFIED
 	const bool recovery = _session == ron::Session::Recover;
-	const bool query_allowed = ron::can_write(_session) || _session == ron::Session::Query || recovery;
+	const bool query_allowed = _session == ron::Session::Query || recovery;
 #else
 	const bool recovery = false;
 	const bool query_allowed = true;
@@ -502,11 +505,15 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		   && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
 		   && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000)) {
 		// Extra error queries feed the 0.5.6 watchdog. Only poll fresh idle axes.
-		constexpr Command commands[] = {Command::GetMotorError, Command::GetEncoderError,
+		constexpr Command commands[] = {
+#ifndef RON_UNIFIED
+			Command::GetMotorError,
+#endif
+			Command::GetEncoderError,
 						Command::GetControllerError, Command::GetBusVoltageCurrent};
 		const auto cmd = commands[_poll_index / 2];
 		const uint8_t node = configured_node(_poll_index % 2);
-		_poll_index = (_poll_index + 1) % 8;
+		_poll_index = (_poll_index + 1) % (2 * (sizeof(commands) / sizeof(commands[0])));
 		_last_detail_request = now;
 		transmit(cmd == Command::GetBusVoltageCurrent ? get_bus_voltage_current(node)
 			 : Frame{make_id(node, cmd), 8, {}, true});
@@ -661,10 +668,19 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 
 	} else if (action == 0 && _bench.started) {
 		ok = transmit(set_input_velocity(node, 0.f));
+#ifdef RON_UNIFIED
+	} else if (action == 3) {
+		if (_bench.stop >= 4) {
+			enter_fault("bench safety or feedback failure", 10);
+		} else {
+			stop_once();
+		}
+#else
 	} else if (_state == DriverState::Active || _state == DriverState::WaitingForClosedLoop
 		   || now - _last_idle_command >= IdleRepeatUs) {
 		ok = send_zero_and_idle();
 		if (_state != DriverState::FaultLatched) { _state = DriverState::Disarmed; }
+#endif
 	}
 
 	if (!ok) {

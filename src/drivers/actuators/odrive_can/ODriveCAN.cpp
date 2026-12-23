@@ -96,6 +96,12 @@ int ODriveCAN::init()
 	_parameter_update_sub.copy(&previous);
 	updateParams();
 #ifdef RON_UNIFIED
+	if (_param_node_right.get() < 0 || _param_node_right.get() >= 63
+	    || _param_node_left.get() < 0 || _param_node_left.get() >= 63
+	    || _param_node_right.get() == _param_node_left.get()) {
+		PX4_ERR("invalid CAN node pair");
+		return PX4_ERROR;
+	}
 	if (!session_disarmed() || !ron::compatible(_session, _param_balance.get(), _param_bal_shdw.get())) {
 		PX4_ERR("fresh disarm and compatible session parameters required");
 		return PX4_ERROR;
@@ -235,7 +241,14 @@ void ODriveCAN::receive_frames()
 
 #ifdef RON_BALANCE
 		} else {
-			_detail[axis_index].receive(now, frame);
+			const bool detail = _detail[axis_index].receive(now, frame);
+#ifdef RON_UNIFIED
+			if (detail && odrive_can::command(frame.id) == odrive_can::Command::GetMotorError) {
+				_link[axis_index].answered = now;
+			}
+#else
+			(void)detail;
+#endif
 #endif
 		}
 	}
@@ -276,6 +289,20 @@ void ODriveCAN::publish_battery(hrt_abstime now)
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
 #ifdef RON_UNIFIED
+	const auto destination = odrive_can::node_id(frame.id);
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		if (destination == configured_node(i) && _link[i].isolated) { return false; }
+	}
+
+	if (_revoked && ron::can_write(_session)) {
+		// After a stop only a verified idle axis may receive a health query.
+		const unsigned i = destination == configured_node(0) ? 0 : 1;
+		if (destination != configured_node(i) || _link[i].stopping || !frame.remote_request
+		    || frame.length != 8 || odrive_can::command(frame.id) != odrive_can::Command::GetMotorError) {
+			return false;
+		}
+	}
+
 	if (!ron::can_write(_session)) {
 		const auto right = configured_node(0);
 		const auto left = configured_node(1);
@@ -349,7 +376,7 @@ bool ODriveCAN::send_setpoints(float right, float left)
 bool ODriveCAN::send_zero_and_idle()
 {
 #ifdef RON_UNIFIED
-	if (!ron::can_write(_session)) { return false; }
+	if (!ron::can_write(_session) || _revoked) { return false; }
 #endif
 	if (_fd < 0) {
 		return false;
@@ -426,7 +453,11 @@ void ODriveCAN::enter_fault(const char *reason, uint8_t code)
 		strncpy(_fault_reason, reason, sizeof(_fault_reason) - 1);
 		_fault_reason[sizeof(_fault_reason) - 1] = '\0';
 		PX4_ERR("fault latched: %s", _fault_reason);
+#ifdef RON_UNIFIED
+		stop_once();
+#else
 		send_zero_and_idle();
+#endif
 	}
 
 	_state = DriverState::FaultLatched;
@@ -639,6 +670,51 @@ void ODriveCAN::publish_esc_status(hrt_abstime now)
 }
 
 #ifdef RON_UNIFIED
+// A final stop request can feed the watchdog. Never repeat it while waiting
+// for the acknowledgement, and never write to a quarantined node.
+void ODriveCAN::stop_once()
+{
+	if (!ron::can_write(_session) || _revoked) { return; }
+	send_zero_and_idle();
+	_revoked = true;
+	const auto sent = hrt_absolute_time();
+	for (auto &link : _link) { link.expect_idle(sent); }
+}
+
+void ODriveCAN::service_links(hrt_abstime now)
+{
+	using namespace odrive_can;
+	using Action = ron::DriveLink::Action;
+	if (_fd < 0 || !(ron::can_write(_session) || _session == ron::Session::Query
+			 || _session == ron::Session::Recover)) { return; }
+
+	bool failed[AxisCount]{};
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		auto &link = _link[i];
+		const auto &axis = _axes[i];
+		const bool idle = axis.heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle);
+		const bool idle_required = _revoked || _state == DriverState::Disarmed
+					   || _state == DriverState::FaultLatched || (_bench.motor && _bench.motor != i + 1);
+		const auto action = link.step(now, axis.heartbeat_timestamp, axis.encoder_timestamp, idle, idle_required);
+		if (action == Action::Isolate || (action == Action::Query &&
+		    !transmit(Frame{make_id(configured_node(i), Command::GetMotorError), 8, {}, true}))) {
+			failed[i] = true;
+		}
+	}
+
+	if (failed[0] || failed[1]) {
+		// Attempt the paired stop before fencing the failed link. Other axes
+		// must acknowledge idle with a new heartbeat before polling resumes.
+		enter_fault("ODrive communication or idle acknowledgement lost", 12);
+		for (unsigned i = 0; i < AxisCount; ++i) {
+			if (failed[i]) { _link[i].isolated = true; }
+		}
+	} else if (_revoked && !_link[0].stopping && !_link[1].stopping
+		   && !_link[0].isolated && !_link[1].isolated && _state != DriverState::FaultLatched) {
+		_state = DriverState::Disarmed;
+	}
+}
+
 void ODriveCAN::monitor()
 {
 	if (!session_disarmed() || _parameter_update_sub.updated()) {
@@ -653,9 +729,11 @@ void ODriveCAN::monitor()
 	}
 	receive_frames();
 	const auto stamp = hrt_absolute_time();
+	service_links(stamp);
 	const auto idle = static_cast<uint8_t>(odrive_can::AxisState::Idle);
 	const bool both_idle = _axes[0].heartbeat.axis_state == idle && _axes[1].heartbeat.axis_state == idle;
-	diagnostics(stamp, _session == ron::Session::Recover && both_idle && session_disarmed()
+	diagnostics(stamp, _session == ron::Session::Recover && !_link[0].isolated && !_link[1].isolated
+		    && both_idle && session_disarmed()
 		    && !_parameter_update_sub.updated());
 	update_odometry();
 
@@ -695,8 +773,12 @@ void ODriveCAN::Run()
 	}
 
 	if (_revoked) {
-		if (ron::can_write(_session) && hrt_elapsed_time(&_last_idle_command) >= IdleRepeatUs) {
-			send_zero_and_idle();
+		if (ron::can_write(_session) && _fd >= 0) {
+			receive_frames();
+			const auto now = hrt_absolute_time();
+			service_links(now);
+			diagnostics(now, false);
+			report_feedback(now, false);
 		}
 		return;
 	}
@@ -744,6 +826,13 @@ void ODriveCAN::Run()
 	receive_frames();
 	const hrt_abstime now = hrt_absolute_time();
 #ifdef RON_BALANCE
+#ifdef RON_UNIFIED
+	service_links(now);
+	if (_revoked) {
+		diagnostics(now, false);
+		return;
+	}
+#endif
 	balance();
 	update_odometry();
 #ifdef RON_UNIFIED
@@ -802,6 +891,9 @@ int ODriveCAN::print_status()
 	}
 #endif
 #ifdef RON_BALANCE
+#ifdef RON_UNIFIED
+	PX4_INFO("CAN isolated R/L %d %d", (int)_link[0].isolated, (int)_link[1].isolated);
+#endif
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
 #endif
 	const char *state = "unknown";

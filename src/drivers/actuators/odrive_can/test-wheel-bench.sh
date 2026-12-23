@@ -8,6 +8,7 @@ cat >"$work/bench.cpp" <<'CPP'
 #define PX4_ERR(...) ((void)0)
 #define PX4_INFO(...) ((void)0)
 #include "Session.hpp"
+#include "DriveLink.hpp"
 #include "BalanceCg.hpp"
 #include "WheelJournal.hpp"
 #include <algorithm>
@@ -47,6 +48,11 @@ struct ODriveCAN {
 	DriverState _state{DriverState::Disarmed};
 	ron::Session _session{ron::Session::Right};
 	ron::Bench _bench{};
+	static constexpr unsigned AxisCount = 2;
+	bool _revoked{};
+	ron::DriveLink _link[2]{};
+	void service_links(uint64_t);
+	void stop_once();
 	Queue _test_sub, _parameter_update_sub;
 	struct Axis {
 		Heartbeat heartbeat{};
@@ -97,10 +103,69 @@ struct ODriveCAN {
 	static Command command_type(const Frame &f) {return odrive_can::command(f.id);}
 };
 CPP
-sed -n -E '/^(void|bool|float|uint8_t) ODriveCAN::(drive|enter_fault|axes_closed_loop|transmit_both|send_zero_and_idle|send_setpoints|configuration_valid|axes_ready|slew|configured_node)\(/,/^}/p' ODriveCAN.cpp >>"$work/bench.cpp"
+sed -n -E '/^(void|bool|float|uint8_t) ODriveCAN::(service_links|stop_once|drive|enter_fault|axes_closed_loop|transmit_both|send_zero_and_idle|send_setpoints|configuration_valid|axes_ready|slew|configured_node)\(/,/^}/p' ODriveCAN.cpp >>"$work/bench.cpp"
 sed -n '/^void ODriveCAN::bench(/,/^}/p' Balance.cpp >>"$work/bench.cpp"
 cat >>"$work/bench.cpp" <<'CPP'
 int main() {
+	// Use the real service_links, enter_fault and stop_once paths with simulated
+	// per-axis response timestamps. Keep ticking after loss of motion authority.
+	for(unsigned bad:{0u,1u}) for(unsigned scenario=0;scenario<9;++scenario) {
+		ODriveCAN d;
+		clock_us=1000000;
+		d._session=ron::Session::Hardware;
+		d._state=ODriveCAN::DriverState::Active;
+		for(auto &a:d._axes) a.heartbeat.axis_state=8;
+		d.refresh();
+		if(scenario==6) d.drop=bad;
+		d.service_links(clock_us);
+		if(scenario!=6) assert(d.tx.size()==2);
+		if(scenario==0 || scenario==1 || scenario==7) d.enter_fault("controller absent",11);
+		const bool healthy_stop=scenario==0 || scenario==7;
+		unsigned polls[2]{},stops[2]{};
+		for(unsigned tick=1;tick<=200;++tick){
+			clock_us+=4000;
+			for(unsigned i:{0u,1u}){
+				auto &a=d._axes[i];
+				if(i!=bad || scenario!=2) a.encoder_timestamp=clock_us;
+				if(i!=bad || scenario!=3) a.heartbeat_timestamp=clock_us;
+				if(d._revoked && !(i==bad && scenario==1)) a.heartbeat.axis_state=1;
+				if(i==bad && scenario==7) a.heartbeat.axis_error=2048;
+				auto &link=d._link[i];
+				if(link.requested && link.answered<link.requested && scenario!=8
+				   && (i!=bad || (scenario!=4 && (scenario!=5 || clock_us-link.requested>80000))))
+					link.answered=clock_us;
+			}
+			d.service_links(clock_us);
+			if(tick==100 && !healthy_stop) {
+				// A late response cannot undo isolation or renew motion authority.
+				d._axes[bad].heartbeat.axis_state=1;
+				d._link[bad].answered=clock_us;
+				d.stop_once();
+			}
+			for(const auto &f:d.tx) {
+				const auto i=node_id(f.id);
+				assert(i<2);
+				if(f.remote_request) {
+					assert(command(f.id)==Command::GetMotorError && f.length==8);
+					if(tick>80) ++polls[i];
+				} else {
+					assert(tick<=80);
+					if(command(f.id)==Command::SetAxisRequestedState) {
+						assert(f.data[0]==1); ++stops[i];
+					} else {
+						assert(command(f.id)==Command::SetInputVelocity && get_le<float>(f.data)==0.f);
+					}
+				}
+			}
+			d.tx.clear();
+		}
+		assert(d._revoked && d._state==ODriveCAN::DriverState::FaultLatched);
+		assert(stops[0]==1 && stops[1]==1);
+		assert(d._link[bad].isolated==!healthy_stop);
+		assert(d._link[1-bad].isolated==(scenario==8));
+		assert(healthy_stop ? polls[bad]>=4 : polls[bad]==0);
+		assert(scenario==8 ? polls[1-bad]==0 : polls[1-bad]>=4);
+	}
 	// Real torque path, fake transport. Fail each write separately or lose the bus.
 	for (int fault=0; fault<8; ++fault) {
 		ODriveCAN d;
@@ -167,17 +232,27 @@ int main() {
 		assert(d._bench.phase==1 && d.tx.size()==7);
 		assert(node_id(d.tx.back().id)==wheel && d.tx.back().data[0]==8);
 		d._axes[wheel].heartbeat.axis_state=8;
+		unsigned queries[2]{};
 		for(int n=1;n<=60;n++) {
 			clock_us+=4000;d.refresh();
+			const auto before=d.tx.size();
+			d.service_links(clock_us);
+			for(auto j=before;j<d.tx.size();++j) {
+				const auto &q=d.tx[j];
+				assert(q.remote_request && command(q.id)==Command::GetMotorError && q.length==8);
+				++queries[node_id(q.id)];
+				d._link[node_id(q.id)].answered=clock_us+1;
+			}
 			if(n%10==0) d.command(wheel);
 			d.bench(clock_us,true,false,4000);
-			assert(d._bench.phase==2 && d.tx.size()==7u+n);
+			assert(d._bench.phase==2 && d.tx.size()==7u+n+queries[0]+queries[1]);
 			const auto &f=d.tx.back();
 			assert(node_id(f.id)==wheel && command(f.id)==Command::SetInputVelocity);
 			const float speed=get_le<float>(f.data)*(wheel?-1:1);
 			assert(speed>0 && speed<=0.1f && speed<=0.00201f*n);
 		}
 		clock_us+=4000;
+		assert(queries[0]==3 && queries[1]==3);
 		for(int fault=0;fault<10;fault++) {
 			auto bad=d;
 			if(fault==0) bad._axes[wheel].encoder_timestamp-=31000;
