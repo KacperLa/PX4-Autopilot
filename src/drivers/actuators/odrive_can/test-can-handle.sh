@@ -80,7 +80,7 @@ struct ODriveCAN {
 	uint64_t _last_feedback{}, _last_idle_command{};
 	static constexpr uint64_t CommandPeriodUs = 20000;
 	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (_session == ron::Session::Recover));}
-	void update_odometry() {}
+	void publish_snapshot(uint64_t) {}
 	unsigned published{};
 	void publish_feedback(uint64_t) { ++published; }
 	void publish_esc_status(uint64_t) {}

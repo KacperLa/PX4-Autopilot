@@ -258,6 +258,8 @@ set(msg_files
 	VelocityLimits.msg
 	Vtx.msg
 	RonControlSample.msg
+	RonDriveFeedback.msg
+	RonDriveCommand.msg
 	RonEffort.msg
 	RonWheelDemand.msg
 	RonBalanceCg.msg

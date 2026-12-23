@@ -34,6 +34,7 @@
 #pragma once
 
 #include "CANSimple.hpp"
+#include "DriveState.hpp"
 #ifdef RON_BALANCE
 #include "Balance.hpp"
 #include "Odometry.hpp"
@@ -46,8 +47,8 @@
 #include "DriveLink.hpp"
 #include "ControlSample.hpp"
 #include <uORB/SubscriptionCallback.hpp>
-#include <uORB/topics/ron_control_sample.h>
-#include <uORB/topics/ron_wheel_demand.h>
+#include <uORB/topics/ron_drive_feedback.h>
+#include <uORB/topics/ron_drive_command.h>
 #endif
 #include <uORB/topics/actuator_outputs.h>
 #include <uORB/topics/actuator_test.h>
@@ -89,13 +90,7 @@ private:
 	static constexpr uint64_t BatteryRequestPeriodUs{100'000};
 	static constexpr uint64_t ClosedLoopEntryTimeoutUs{1'000'000};
 
-	enum class DriverState : uint8_t {
-		Disarmed,
-		WaitingForClosedLoop,
-		Active,
-		FaultLatched,
-	};
-
+	using DriverState = ron::DriverState;
 	struct Axis {
 		odrive_can::Heartbeat heartbeat{};
 		odrive_can::EncoderEstimates encoder{};
@@ -120,13 +115,13 @@ private:
 	ron::SimulationPoll _poll{};
 	bool session_disarmed();
 	void monitor();
-	uORB::Publication<ron_control_sample_s> _sample_pub{ORB_ID(ron_control_sample)};
-	uORB::SubscriptionCallbackWorkItem _demand_sub{this, ORB_ID(ron_wheel_demand)};
+	uORB::Publication<ron_drive_feedback_s> _feedback_pub{ORB_ID(ron_drive_feedback)};
+	uORB::SubscriptionCallbackWorkItem _command_sub{this, ORB_ID(ron_drive_command)};
 	bool _registered{};
-	bool _pending{};
-	void consume_demand();
-	void revoke_pipeline();
-#endif
+	hrt_abstime _session_id{}, _first_feedback{}, _last_command{};
+	void publish_snapshot(hrt_abstime now);
+	void service_motion(hrt_abstime now);
+#else
 	struct ControlCycle {
 		BalanceInput in;
 		vehicle_attitude_s attitude;
@@ -137,14 +132,12 @@ private:
 		bool active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings;
 	};
 	void finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool valid);
-	void report_feedback(hrt_abstime now, bool poll_bus);
-#ifdef RON_UNIFIED
-	ControlCycle _cycle{};
-#endif
 	void balance();
 	void update_odometry();
 	ron::Odometry _odom{};
 	uORB::Publication<ron_odometry_s> _odom_pub{ORB_ID(ron_odometry)};
+#endif
+	void report_feedback(hrt_abstime now, bool poll_bus);
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
 	ron::Bench _bench{};
@@ -162,6 +155,10 @@ private:
 	uORB::Publication<ron_drive_status_s> _diag_pub{ORB_ID(ron_drive_status)};
 	uORB::Subscription _armed_sub{ORB_ID(actuator_armed)};
 	uORB::Subscription _status_sub{ORB_ID(vehicle_status)};
+#ifdef RON_UNIFIED
+	hrt_abstime _balance_tick{}, _peak_interval{}, _tick_start{};
+	uORB::Publication<ron_balance_trace_s> _trace_pub{ORB_ID(ron_balance_trace)};
+#else
 	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};
 	uORB::Subscription _rate_sub{ORB_ID(vehicle_angular_velocity)};
 	uORB::Subscription _request_sub{ORB_ID(ron_balance_setpoint)};
@@ -179,6 +176,7 @@ private:
 	hrt_abstime _tick_start{};
 	uORB::Subscription _cg_sub{ORB_ID(ron_balance_cg)};
 	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
+#endif
 	hrt_abstime _last_feedback{0};
 	uint8_t _reset_counter{0};
 	bool _saw_disarm{false};

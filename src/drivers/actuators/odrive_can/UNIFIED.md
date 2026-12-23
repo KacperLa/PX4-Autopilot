@@ -44,19 +44,76 @@ revokes monitoring. None commands idle, so verify the drives
 are already idle independently. Monitor cannot resolve an initialization
 timeout or fetch telemetry that is only available by remote request.
 
-For live shadow or hardware sessions, start `ron_controller` and
-`ron_mixer` separately before the driver. Each is a PX4 work item.
-The driver publishes ron_control_sample, the controller publishes ron_effort
-and the mixer returns ron_wheel_demand. Only the driver accesses CAN.
-A missing, mismatched or late response revokes the session (fault 11).
-Stop the driver before stopping either stage. Bench and simulation remain
-separate. On the unified image the serial simulator uses the same controller and
-mixer work items. Start both before simulation. The virtual backend shares
-CANSimple motion decoding, fault details and torque encoding with the real
-driver. It retains its simulated clock, gains, fault latch and virtual
-closed-loop state. The receiver waits for a matching reply for less than
-one nominal control period and trips on failure. It never opens CAN.
-This tests the work items, not NuttX, bus timing or hardware arming.
+### Physical work items and messages
+
+On the unified board target these four modules are separate scheduled work
+items on the same NuttX `hp_default` queue. They share a thread and address
+space. Only the driver opens CAN. Start `ron_controller` and `ron_mixer`
+before shadow or hardware, and stop the driver first. Start
+`ron_estimator` separately for physical odometry, including in monitor
+mode. It has no motor authority and is optional for balancing.
+
+```mermaid
+flowchart LR
+  subgraph PX4["Pixhawk · PX4"]
+    A[vehicle_attitude] --> C
+    A --> E
+    G[vehicle_angular_velocity] --> C
+    R[ron_balance_setpoint + ron_balance_cg] --> C
+    S[actuator_armed + vehicle_status] --> C
+    S --> D
+    subgraph Q["hp_default · uORB handoffs"]
+      C[ron_controller] -->|ron_effort| M[ron_mixer]
+      M -->|ron_wheel_demand| C
+      C -->|ron_drive_command| D[odrive_can]
+      D -->|ron_drive_feedback| C
+      D -->|ron_drive_feedback| E[ron_estimator]
+    end
+    E --> O[ron_odometry]
+    D --> T[ron_drive_status + wheel_encoders + ron_balance_trace]
+    C --> B[ron_balance_status]
+  end
+  D <-->|CANSimple| W[ODrive axes]
+```
+
+| Boundary | Decisions |
+|---|---|
+| Driver → controller and estimator | `ron_drive_feedback` carries the session start time, mode, driver state, health, idle status, encoder timestamps, raw turns and turns/s, direction signs and previously applied setpoints. Order is right, left. |
+| Controller → mixer → controller | The controller samples on its own 4 ms timer. The mixer allocates common and turn effort under torque and slew limits. A valid reply must match the original sample time, arrive within 3999 µs and be bounded. The controller checks IMU age, attitude reset, tilt, rates, upright dwell, compensation, arming, saturation and divergence. |
+| Controller → driver | `ron_drive_command` carries the session, timestamp, validity deadline, expected state, gate, authorization, fault, dt and two torque requests. The nested trace is for logging only. The driver appends its CAN write journal. No authority is inferred from the trace. |
+| Driver → CAN | Check current session, increasing timestamps, age under 4 ms, gate, driver state, valid sensor deadline, drive feedback, torque and slew bounds. Driver checks command silence on its own ticks after 8 ms (12 ms for the first publication). Parameter changes revoke motion sessions. A new session requires fresh disarm. |
+| Estimator → telemetry | Independent 4 ms sampling, signed wheel travel and pitch/yaw compensation. Session change resets odometry. Consumers must check sample age, segment and validity. |
+
+### Fault and watchdog behavior
+
+```mermaid
+stateDiagram-v2
+    [*] --> Disarmed
+    Disarmed --> Waiting: qualified armed request
+    Waiting --> Active: both fresh closed-loop confirmations
+    Disarmed --> Fault: interlock or pipeline failure
+    Waiting --> Fault: timeout or fault
+    Active --> Fault: health, authority or control failure
+    Fault --> Fault: no automatic restart
+    Fault --> Idle: separate recovery session and explicit clear, both healthy idle
+    Idle --> [*]: fresh session required
+```
+
+The idle recovery state here represents Disarmed in a separate recovery
+session. In a hardware session a fault requests zero and idle once.
+Each axis must confirm idle before its diagnostic polling resumes.
+Isolation blocks transmission to a failed axis for the rest of the session.
+The driver's motor-error polls and the ODrive watchdog run independently
+of controller availability. See the timing details below.
+
+### Simulation
+
+The MAVLink receiver passes simulated measurements via `ron_control_sample`
+to the controller only during a simulation generation. The same effort and
+mixer stages return `ron_wheel_demand` to the receiver. This path has no
+physical drive command publisher. Simulation retains its own clock, gains,
+odometry and virtual drive safety checks. It cannot validate the physical
+controller's periodic sampling, physical sensor gating or CAN timing.
 
 Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
 or heartbeat data prevents a valid shadow calculation. The drive must
@@ -147,14 +204,14 @@ Use [the Jetson loop](../../../../Tools/ron-sim/README.md) after starting
 the sim session. The MuJoCo gains and sample time remain simulation
 fixtures in hil.rs. No HIL tuning values are copied into physical parameters.
 The same Rust math executes, but HIL bypasses the live estimator,
-work-queue scheduling, production CAN and arming path. Results do not
+physical sampling timer, production CAN and arming path. Results do not
 qualify the drive for powered operation.
 
 Run `bash test-balance.sh` in this directory with the GTest environment
 in BALANCE.md. It exercises the CAN open/write path under both compile
 variants, session selection, invalid/stale transitions, Rust lease and
 controller behavior, and the production bench method with fake devices.
-Run the MuJoCo check separately. Preserve the two dedicated packages.
+After the unified build, run `bash test-stages.sh` for the fake CAN command consumer and virtual exchange, and `bash test-module-boundaries.sh` for compiled topic ownership. Run the MuJoCo check separately. Preserve the two dedicated packages.
 
 Before powered testing, verify the unified image on an isolated bench.
 Check disarmed reboot with no automatic session, repeat simulation and

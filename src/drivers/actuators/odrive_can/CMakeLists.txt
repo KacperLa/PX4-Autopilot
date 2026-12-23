@@ -24,6 +24,9 @@ if(PX4_BOARD_LABEL STREQUAL "balance" OR PX4_BOARD_LABEL STREQUAL "ron")
     if(PX4_BOARD_LABEL STREQUAL "ron")
         target_compile_definitions(drivers__actuators__odrive_can PRIVATE RON_UNIFIED)
         set(ron_extra_flags --cfg ron_hil)
+        target_sources(drivers__actuators__odrive_can PRIVATE DriveIO.cpp)
+    else()
+        target_sources(drivers__actuators__odrive_can PRIVATE LegacyBalance.cpp)
     endif()
     find_program(RON_RUSTC rustc REQUIRED)
     set(balance_object ${CMAKE_CURRENT_BINARY_DIR}/ron_balance.o)
@@ -43,6 +46,12 @@ if(PX4_BOARD_LABEL STREQUAL "ron")
         MODULE modules__ron_controller
         MAIN ron_controller
         SRCS Controller.cpp
+    )
+    target_compile_definitions(modules__ron_controller PRIVATE RON_BALANCE)
+    px4_add_module(
+        MODULE modules__ron_estimator
+        MAIN ron_estimator
+        SRCS Estimator.cpp
     )
     px4_add_module(
         MODULE modules__ron_mixer

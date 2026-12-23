@@ -81,7 +81,7 @@ ODriveCAN::~ODriveCAN()
 	_poll.update(false, _session, true, ron_sim_dma_fast);
 #endif
 #ifdef RON_UNIFIED
-	if (_registered) { _demand_sub.unregisterCallback(); }
+	if (_registered) { _command_sub.unregisterCallback(); }
 #endif
 	_mixing_output.unregister();
 	send_zero_and_idle();
@@ -106,8 +106,9 @@ int ODriveCAN::init()
 		PX4_ERR("fresh disarm and compatible session parameters required");
 		return PX4_ERROR;
 	}
+	_session_id = hrt_absolute_time();
 	if (_session == ron::Session::Shadow || _session == ron::Session::Hardware) {
-		_registered = _demand_sub.registerCallback();
+		_registered = _command_sub.registerCallback();
 
 		if (!_registered) { return PX4_ERROR; }
 	}
@@ -735,7 +736,7 @@ void ODriveCAN::monitor()
 	diagnostics(stamp, _session == ron::Session::Recover && !_link[0].isolated && !_link[1].isolated
 		    && both_idle && session_disarmed()
 		    && !_parameter_update_sub.updated());
-	update_odometry();
+	publish_snapshot(stamp);
 
 	if (stamp - _last_feedback >= CommandPeriodUs) {
 		_last_feedback = stamp;
@@ -752,7 +753,7 @@ void ODriveCAN::Run()
 	if (should_exit()) {
 #ifdef RON_UNIFIED
 		if (_registered) {
-			_demand_sub.unregisterCallback();
+			_command_sub.unregisterCallback();
 			_registered = false;
 		}
 #endif
@@ -781,17 +782,6 @@ void ODriveCAN::Run()
 			report_feedback(now, false);
 		}
 		return;
-	}
-
-	if (_pending) {
-		consume_demand();
-		return;
-	}
-
-	// Ignore unsolicited wakeups, including old publications at startup.
-	if (_registered && _demand_sub.updated()) {
-		ron_wheel_demand_s discarded{};
-		_demand_sub.copy(&discarded);
 	}
 
 	if (_fd < 0 && !session_disarmed()) {
@@ -832,13 +822,12 @@ void ODriveCAN::Run()
 		diagnostics(now, false);
 		return;
 	}
-#endif
+	service_motion(now);
+#else
 	balance();
 	update_odometry();
-#ifdef RON_UNIFIED
-	if (_pending) { return; }
-#endif
 	report_feedback(now, _state == DriverState::Active && _last_control_update == _balance_tick);
+#endif
 #else
 	const bool poll_bus = true;
 	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs) {

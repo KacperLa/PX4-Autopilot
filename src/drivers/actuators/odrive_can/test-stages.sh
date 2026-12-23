@@ -91,3 +91,4 @@ CPP
 rustc --edition 2024 --cfg ron_hil --crate-type lib --emit obj -C panic=abort -O balance.rs -o "$work/rust.o"
 g++ -std=c++17 -Wall -Wextra -Werror -I. -I"$work" -I"$build" "$work/test.cpp" "$work/rust.o" -o "$work/test"
 "$work/test"
+bash test-wheel-bench.sh "$work/rust.o" -DTEST_DRIVE_BOUNDARY -I"$work" -I"$build"

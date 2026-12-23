@@ -43,7 +43,23 @@ struct Queue {
 	}
 };
 template<class T> struct Param { T v; T get() const {return v;} };
+#ifdef TEST_DRIVE_BOUNDARY
+#include "DriveBoundaryTest.hpp"
+#endif
 struct ODriveCAN {
+#ifdef TEST_DRIVE_BOUNDARY
+	TestTopic<ron_drive_feedback_s> _feedback_pub;
+	TestTopic<ron_drive_command_s> _command_sub;
+	TestTopic<actuator_armed_s> _armed_sub;
+	TestTopic<vehicle_status_s> _status_sub;
+	uint64_t _session_id{}, _first_feedback{}, _last_command{}, _peak_interval{}, _balance_tick{};
+	bool _saw_disarm{};
+	void service_motion(uint64_t);
+	void publish_snapshot(uint64_t);
+	void log_outputs(uint64_t, ron_balance_trace_s &) {}
+	void diagnostics(uint64_t, bool) {}
+	void report_feedback(uint64_t, bool) {}
+#endif
 	enum class DriverState {Disarmed, WaitingForClosedLoop, Active, FaultLatched};
 	DriverState _state{DriverState::Disarmed};
 	ron::Session _session{ron::Session::Right};
@@ -106,7 +122,13 @@ CPP
 sed -n -E '/^(void|bool|float|uint8_t) ODriveCAN::(service_links|stop_once|drive|enter_fault|axes_closed_loop|transmit_both|send_zero_and_idle|send_setpoints|configuration_valid|axes_ready|slew|configured_node)\(/,/^}/p' ODriveCAN.cpp >>"$work/bench.cpp"
 sed -n '/^void ODriveCAN::bench(/,/^}/p' Balance.cpp >>"$work/bench.cpp"
 cat >>"$work/bench.cpp" <<'CPP'
+#ifdef TEST_DRIVE_BOUNDARY
+#include "DriveIO.test.inc"
+#endif
 int main() {
+#ifdef TEST_DRIVE_BOUNDARY
+#include "DriveBoundaryCases.inc"
+#endif
 	// Use the real service_links, enter_fault and stop_once paths with simulated
 	// per-axis response timestamps. Keep ticking after loss of motion authority.
 	for(unsigned bad:{0u,1u}) for(unsigned scenario=0;scenario<9;++scenario) {
@@ -273,5 +295,6 @@ int main() {
 	}
 }
 CPP
-g++ -std=c++17 -DRON_UNIFIED -DRON_BALANCE -Wall -Wextra -Werror -I. "$work/bench.cpp" "$1" -o "$work/test"
+tail -n +3 DriveIO.cpp > "$work/DriveIO.test.inc"
+g++ "${@:2}" -std=c++17 -DRON_UNIFIED -DRON_BALANCE -Wall -Wextra -Werror -I. "$work/bench.cpp" "$1" -o "$work/test"
 "$work/test"

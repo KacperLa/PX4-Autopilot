@@ -1,0 +1,14 @@
+# Physical CAN snapshot. Axis order is right, left. No IMU or goals.
+uint64 timestamp
+uint64 session
+uint64[2] encoder_us
+float32[2] turns
+float32[2] turns_s
+float32[2] applied_nm
+int32[2] direction
+uint8 mode
+uint8 state
+uint8 fault
+bool ready
+bool both_idle
+bool configured

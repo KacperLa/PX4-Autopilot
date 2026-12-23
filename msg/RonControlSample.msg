@@ -1,5 +1,5 @@
 # SI attitude/rates, wheel velocity in turns/s, torque in motor Nm.
-# timestamp is the driver sample token, preserved across both stages.
+# timestamp is the simulation sample token, preserved across both stages.
 uint64 timestamp
 float32 lean
 float32 roll

@@ -1,0 +1,62 @@
+// Exercise the actual hardware session consumer with a fake CAN sink.
+for (int test = 0; test < 16; ++test) {
+	ODriveCAN d;
+	clock_us = 1000000;
+	d._session = ron::Session::Hardware;
+	d._session_id = clock_us - 50000;
+	d._state = ODriveCAN::DriverState::Active;
+	d._param_control_mode.v = int(ControlMode::Torque);
+	d._param_max_torque.v = 2;
+	d._param_torque_slew.v = 100;
+	d._last_command = clock_us - 4200;
+	d._saw_disarm = true;
+	for (auto &axis : d._axes) { axis.heartbeat.axis_state = 8; }
+	d.refresh();
+	auto &a = d._armed_sub.sample;
+	a.armed = true;
+	a.timestamp = clock_us;
+	auto &s = d._status_sub.sample;
+	s.timestamp = clock_us;
+	s.arming_state = vehicle_status_s::ARMING_STATE_ARMED;
+	s.nav_state = vehicle_status_s::NAVIGATION_STATE_MANUAL;
+	auto &cmd = d._command_sub.sample;
+	cmd.timestamp = clock_us - 200;
+	cmd.session = d._session_id;
+	cmd.state = uint8_t(d._state);
+	cmd.gate = uint8_t(ron::Gate::Run);
+	cmd.valid_until = clock_us + 500;
+	cmd.authorized = true;
+	cmd.dt = .004f;
+	cmd.right = .2f;
+	cmd.left = -.2f;
+	d._command_sub.updated = true;
+	switch (test) {
+	case 1: cmd.session--; d._last_command = clock_us - 8001; break;
+	case 2: cmd.timestamp = d._last_command; break;
+	case 3: cmd.timestamp = clock_us - 4000; break;
+	case 4: cmd.timestamp = clock_us + 1; break;
+	case 5: cmd.gate = uint8_t(ron::Gate::Disarmed); break;
+	case 6: cmd.state = 0; break;
+	case 7: cmd.authorized = false; break;
+	case 8: cmd.valid_until = clock_us - 1; break;
+	case 9: cmd.left = NAN; break;
+	case 10: cmd.right = .5f; break;
+	case 11: cmd.fault = 5; break;
+	case 12: a.kill = true; break;
+	case 13: d._detail[1].trip = true; break;
+	case 14: d._command_sub.updated = false; d._last_command = clock_us - 8001; break;
+	case 15: d._axes[0].encoder_timestamp -= 30001; break;
+	}
+	d.service_motion(clock_us);
+	assert(d._feedback_pub.sample.session == d._session_id);
+	if (!test) {
+		assert(!d._revoked && d.tx.size() == 2);
+		assert(get_le<float>(d.tx[0].data) == .2f && get_le<float>(d.tx[1].data) == -.2f);
+	} else {
+		assert(d._revoked && d._state == ODriveCAN::DriverState::FaultLatched && d.tx.size() == 4);
+		for (int i : {0, 1}) {
+			assert(odrive_can::command(d.tx[i].id) == Command::SetInputTorque && get_le<float>(d.tx[i].data) == 0);
+			assert(odrive_can::command(d.tx[2+i].id) == Command::SetAxisRequestedState && d.tx[2+i].data[0] == 1);
+		}
+	}
+}
