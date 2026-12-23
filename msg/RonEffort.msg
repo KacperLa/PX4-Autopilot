@@ -1,0 +1,12 @@
+uint64 timestamp
+float32 common
+float32 turn
+float32 limit
+float32 slew
+float32 dt
+float32 prev_right
+float32 prev_left
+int32 right_sign
+int32 left_sign
+uint32 active
+bool valid

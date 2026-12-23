@@ -4,7 +4,7 @@
 
 namespace ron
 {
-enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Right, Left };
+enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Right, Left, Monitor, Query };
 
 inline bool fast_sim_requested(int argc, char *argv[])
 {
@@ -26,6 +26,8 @@ struct SimulationPoll {
 
 inline Session select_session(int argc, char *argv[])
 {
+	if (argc == 2 && !strcmp(argv[1], "monitor")) { return Session::Monitor; }
+	if (argc == 2 && !strcmp(argv[1], "query")) { return Session::Query; }
 	if ((argc == 2 && !strcmp(argv[1], "sim")) || fast_sim_requested(argc, argv)) { return Session::Sim; }
 	if (argc == 2 && !strcmp(argv[1], "shadow")) { return Session::Shadow; }
 	if (argc == 3 && !strcmp(argv[2], "confirm")) {
@@ -41,12 +43,19 @@ inline bool can_write(Session s)
 	return s == Session::Hardware || s == Session::Right || s == Session::Left;
 }
 
+inline bool telemetry(Session s)
+{
+	return s == Session::Monitor || s == Session::Query;
+}
+
 inline bool compatible(Session s, int enable, int shadow)
 {
 	switch (s) {
 	case Session::Sim: return true;
 	case Session::Shadow: return enable == 0 && shadow == 1;
 	case Session::Hardware: return enable == 1 && shadow == 0;
+	case Session::Monitor:
+	case Session::Query:
 	case Session::Left:
 	case Session::Right: return enable == 0 && shadow == 0;
 	default: return false;

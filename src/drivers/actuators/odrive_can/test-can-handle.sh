@@ -7,7 +7,11 @@ trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "CANSimple.hpp"
 #include "Session.hpp"
+#include "DiagnosticRequest.hpp"
 #include <cassert>
+#include <deque>
+#include <cmath>
+#define PX4_ISFINITE(x) std::isfinite(x)
 #include <initializer_list>
 #include <cerrno>
 #include <fcntl.h>
@@ -22,6 +26,17 @@ struct can_msg_s {
 	struct { unsigned ch_id, ch_dlc, ch_rtr; } cm_hdr;
 	uint8_t cm_data[8];
 };
+static std::deque<can_msg_s> incoming;
+using hrt_abstime = uint64_t;
+static uint64_t hrt_absolute_time() {return 250000;}
+static ssize_t test_read(int fd, void *p, size_t n) {
+	assert(fd == 11 && n == sizeof(can_msg_s));
+	if (incoming.empty()) {errno = EAGAIN; return -1;}
+	auto msg = incoming.front();
+	incoming.pop_front();
+	memcpy(p, &msg, n);
+	return CAN_MSGLEN(msg.cm_hdr.ch_dlc);
+}
 static int opens, closes, writes, last_access;
 static bool fail_open, has_reader;
 static int can_devinit() { return 0; }
@@ -45,17 +60,51 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 }
 struct ODriveCAN {
 	ron::Session _session{ron::Session::Hardware};
+	bool _revoked{};
+	uint8_t configured_node(unsigned n) const { return n; }
+	unsigned _rx_frame_count{};
+	static constexpr unsigned AxisCount = 2;
+	struct Axis {
+		odrive_can::Heartbeat heartbeat{};
+		odrive_can::EncoderEstimates encoder{};
+		odrive_can::BusVoltageCurrent bus{};
+		uint64_t heartbeat_timestamp{}, encoder_timestamp{}, bus_timestamp{};
+		float applied_setpoint{};
+	} _axes[2];
+	bool disarmed{true};
+	bool session_disarmed() { return disarmed; }
+	struct { bool updated() const {return false;} } _parameter_update_sub;
+	uint64_t _last_feedback{}, _last_idle_command{};
+	static constexpr uint64_t CommandPeriodUs = 20000;
+	void diagnostics(uint64_t, bool clear_allowed) {assert(!clear_allowed);}
+	void update_odometry() {}
+	unsigned published{};
+	void publish_feedback(uint64_t) { ++published; }
+	void publish_esc_status(uint64_t) {}
+	void publish_battery(uint64_t) {}
+	void receive_frames();
+	void monitor();
+	bool send_zero_and_idle();
+	bool send_setpoints(float,float) {assert(false);return false;}
+	bool transmit_both(odrive_can::Frame, odrive_can::Frame) {assert(false);return false;}
 	int _fd{-1}, _can_baud{}, _last_tx_errno{}, _tx_error_count{}, _tx_write_error_count{};
 	ssize_t _last_write_result{};
 	bool open_can();
 	void close_can();
 	bool transmit(const odrive_can::Frame &);
 };
+#define read test_read
 #define open test_open
 #define close test_close
 #define ioctl test_ioctl
 #define write test_write
 CPP
+sed -n '/^void ODriveCAN::receive_frames()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
+cat >> "$work/test.cpp" <<'CPP'
+#ifdef RON_UNIFIED
+CPP
+sed -n '/^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
+echo '#endif' >> "$work/test.cpp"
 sed -n '/^bool ODriveCAN::open_can()/,/^}/p; /^void ODriveCAN::close_can()/,/^}/p; /^bool ODriveCAN::transmit(/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main() {
@@ -93,6 +142,54 @@ int main() {
 	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
 	driver.close_can();
 	assert(writes == 6 && opens == 3 && closes == 3);
+	for (auto session : {ron::Session::Monitor, ron::Session::Query}) {
+		driver._session = session;
+		assert(driver.open_can() && last_access == O_RDWR);
+		const auto before = writes;
+		driver._last_feedback = 0;
+		const auto received = driver._rx_frame_count;
+		const auto published = driver.published;
+		for (unsigned axis : {0u, 1u, 2u}) {
+			can_msg_s hb{{axis * 32 + 1, 8, 0}, {}};
+			hb.cm_data[4] = 1;
+			incoming.push_back(hb);
+			can_msg_s enc{{axis * 32 + 9, 8, 0}, {}};
+			const float velocity = axis == 0 ? 2.f : -3.f;
+			memcpy(enc.cm_data + 4, &velocity, sizeof(velocity));
+			incoming.push_back(enc);
+			enc.cm_hdr.ch_rtr = 1;
+			incoming.push_back(enc);
+		}
+		driver.monitor();
+		assert(incoming.empty() && driver._rx_frame_count == received + 4);
+		assert(driver.published == published + 1);
+		for (auto &a : driver._axes) {
+			assert(a.heartbeat.axis_state == 1 && a.heartbeat_timestamp && a.encoder_timestamp);
+		}
+		assert(driver._axes[0].encoder.velocity_turns_s == 2.f);
+		assert(driver._axes[1].encoder.velocity_turns_s == -3.f);
+		assert(!driver.send_zero_and_idle() && writes == before);
+
+		for (unsigned id = 0; id < 2048; ++id) {
+			for (bool rtr : {false, true}) {
+				const unsigned cmd = id & 31;
+				const bool allowed = session == ron::Session::Query && rtr && id < 64
+					&& (cmd == 3 || cmd == 4 || cmd == 0x1d);
+				assert(driver.transmit({uint16_t(id), 8, {}, rtr}) == allowed);
+				const bool voltage = session == ron::Session::Query && rtr && id < 64 && cmd == 0x17;
+				assert(driver.transmit({uint16_t(id), 4, {}, rtr}) == voltage);
+			}
+		}
+		assert(writes == before + (session == ron::Session::Query ? 8 : 0));
+		driver.disarmed = false;
+		driver.monitor();
+		assert(driver._revoked && driver._fd < 0);
+		driver.disarmed = true;
+		assert(driver.open_can());
+		assert(!driver.transmit({3, 8, {}, true}));
+		driver._revoked = false;
+		driver.close_can();
+	}
 #endif
 }
 CPP

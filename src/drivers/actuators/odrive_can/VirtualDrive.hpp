@@ -22,6 +22,12 @@ struct VirtualDrive {
 
 	void step(uint32_t *state, uint8_t *packet)
 	{
+		step(state, packet, ron_hil_step);
+	}
+
+	template<typename Dispatch>
+	void step(uint32_t *state, uint8_t *packet, Dispatch dispatch)
+	{
 		using namespace odrive_can;
 		uint32_t input[13], output[10];
 		memcpy(input, packet, sizeof(input));
@@ -43,12 +49,9 @@ struct VirtualDrive {
 				}
 				Frame f{id, 8, {}};
 				memcpy(f.data, slot + 2, 8);
-				if (parse_heartbeat(f, w.heartbeat)) {
-					w.detail.heartbeat(now, w.heartbeat);
-					w.heartbeat_timestamp = now;
-				} else if (parse_encoder_estimates(f, w.encoder)) {
-					w.encoder_timestamp = now;
-				}
+				const auto motion = receive_motion(w, f, now);
+				if (motion == MotionFrame::Heartbeat) { w.detail.heartbeat(now, w.heartbeat); }
+				if (motion == MotionFrame::Invalid) { reason |= 16; }
 			}
 			if (w.detail.trip) { reason |= 1; }
 			if (!fresh(now, w.heartbeat_timestamp, 300000)) { reason |= 2; }
@@ -62,7 +65,7 @@ struct VirtualDrive {
 			memcpy(&input[7 + i], &w.encoder.velocity_turns_s, sizeof(float));
 		}
 		if (cause[0] || cause[1]) { input[12] = 1; }
-		ron_hil_step(state, input, output);
+		dispatch(state, input, output);
 		output[5] |= ron_advisory(dwell, input, output);
 		memcpy(packet, output, sizeof(output));
 		memcpy(packet, "RVO1", 4);

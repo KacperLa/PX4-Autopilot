@@ -2498,7 +2498,10 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 			if (bus) {
 				float sim_yaw = 0.f;
 				if (with_odom) { memcpy(&sim_yaw, mavlink_tunnel.payload + 92, 4); }
-				_ron_virtual.step(_ron_sim_state, mavlink_tunnel.payload);
+				_ron_virtual.step(_ron_sim_state, mavlink_tunnel.payload,
+				[this](uint32_t *state, const uint32_t *in, uint32_t *out) {
+					_ron_pipeline.dispatch(state, in, out);
+				});
 				if (generation != ron_sim_generation()) { return; }
 				memset(mavlink_tunnel.payload + 56, 0, sizeof(mavlink_tunnel.payload) - 56);
 				mavlink_tunnel.payload_length = 56;
@@ -2529,7 +2532,11 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 			}
 #endif
 			const hrt_abstime before = timed ? hrt_absolute_time() : 0;
+#ifdef RON_UNIFIED
+			_ron_pipeline.dispatch(_ron_sim_state, input, output);
+#else
 			ron_hil_step(_ron_sim_state, input, output);
+#endif
 			const hrt_abstime after = timed ? hrt_absolute_time() : 0;
 #ifdef RON_UNIFIED
 			if (generation != ron_sim_generation()) { return; }

@@ -47,32 +47,18 @@ pub struct Output {
     left: f32,
 }
 
-fn bound(value: f32, limit: f32) -> f32 {
-    if value > limit {
-        limit
-    } else if value < -limit {
-        -limit
-    } else {
-        value
-    }
+mod mixer;
+#[cfg(test)]
+use mixer::mix;
+
+#[repr(C)]
+#[derive(Default, Copy, Clone)]
+pub struct Effort {
+    common: f32,
+    turn: f32,
 }
 
-// Select the largest feasible common correction first. Constrain differential
-// torque to the intersection of the two per-axis torque and slew envelopes.
-fn mix(common: f32, turn: f32, previous: Output, limit: f32, step: f32) -> Output {
-    let r_lo = (-limit).max(previous.right - step);
-    let r_hi = limit.min(previous.right + step);
-    let l_lo = (-limit).max(previous.left - step);
-    let l_hi = limit.min(previous.left + step);
-    let c = common.max((r_lo + l_lo) * 0.5).min((r_hi + l_hi) * 0.5);
-    let d = turn.max(c - r_hi).max(l_lo - c).min(c - r_lo).min(l_hi - c);
-    Output {
-        right: bound(c - d, limit),
-        left: bound(c + d, limit),
-    }
-}
-
-fn controller(i: &Input) -> Option<Output> {
+fn demand(i: &Input) -> Option<Effort> {
     let valid_sign = |x: i32| x == 1 || x == -1;
     if !valid_sign(i.right_sign)
         || !valid_sign(i.left_sign)
@@ -142,18 +128,27 @@ fn controller(i: &Input) -> Option<Output> {
     if !common.is_finite() || !turn.is_finite() {
         return None;
     }
-    if starting {
-        return Some(Output::default());
-    }
-    let prev = Output {
-        right: i.prev_right * rs,
-        left: i.prev_left * ls,
-    };
-    let out = mix(common, turn, prev, i.limit, i.dt * i.slew);
-    Some(Output {
-        right: out.right * rs,
-        left: out.left * ls,
-    })
+    Some(Effort { common, turn })
+}
+
+// The HIL and legacy synchronous entry points use the same two stages.
+fn controller(i: &Input) -> Option<Output> {
+    mixer::allocate(i, demand(i)?)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ron_demand(i: &Input, out: &mut Effort) -> i32 {
+    let result = demand(i);
+    *out = result.unwrap_or_default();
+    result.is_some() as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ron_allocate(i: &Input, effort: &Effort, out: &mut Output) -> i32 {
+    let result = mixer::allocate(i, *effort);
+    let valid = result.is_some();
+    *out = result.unwrap_or_default();
+    valid as i32
 }
 
 #[repr(C)]

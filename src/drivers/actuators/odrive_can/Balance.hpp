@@ -26,6 +26,10 @@ struct BalanceOutput { float right, left; };
 static_assert(sizeof(BalanceInput) == 108 && sizeof(BalanceOutput) == 8, "balance ABI");
 extern "C" int32_t ron_balance_step(const BalanceInput *, BalanceOutput *);
 
+struct BalanceEffort { float common, turn; };
+extern "C" int32_t ron_demand(const BalanceInput *, BalanceEffort *);
+extern "C" int32_t ron_allocate(const BalanceInput *, const BalanceEffort *, BalanceOutput *);
+
 struct BalanceTerms { float p, d, v, turn; };
 struct BalanceGuard {
 	uint32_t saturation_us, divergence_us, crossing_us, crossings;

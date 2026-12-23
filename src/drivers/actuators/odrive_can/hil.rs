@@ -43,6 +43,10 @@ const _: () =
 
 impl Loop {
     pub fn update(&mut self, s: &Sample) -> Reply {
+        self.run(s, |i, out| unsafe { ron_balance_step(i, out) != 0 })
+    }
+
+    fn run(&mut self, s: &Sample, step: impl FnOnce(&Input, &mut Output) -> bool) -> Reply {
         let mut r = Reply {
             magic: *b"RHO1",
             seq: s.seq,
@@ -90,7 +94,7 @@ impl Loop {
             r.trip = 1;
         } else if s.inhibit != 0 {
             r.trip = 2;
-        } else if unsafe { ron_balance_step(&i, &mut out) } == 0 {
+        } else if !step(&i, &mut out) {
             r.trip = 3;
         } else {
             r.warnings = unsafe { ron_guard(&i, &mut self.guard, &mut t, 4000, 300, 200) };
@@ -115,6 +119,19 @@ impl Loop {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ron_hil_step(state: &mut Loop, input: &Sample, output: &mut Reply) {
     *output = state.update(input);
+}
+
+/// Unified firmware supplies the same uORB pipeline as the physical driver.
+/// The endpoint has no synchronous fallback if either work item is missing.
+#[unsafe(no_mangle)]
+pub extern "C" fn ron_hil_dispatch(
+    state: &mut Loop,
+    input: &Sample,
+    output: &mut Reply,
+    context: *mut core::ffi::c_void,
+    step: extern "C" fn(*mut core::ffi::c_void, &Input, &mut Output) -> i32,
+) {
+    *output = state.run(input, |i, out| step(context, i, out) == 1);
 }
 
 // Advisory bits only in the virtual CAN reply. No effect on torque, trip or

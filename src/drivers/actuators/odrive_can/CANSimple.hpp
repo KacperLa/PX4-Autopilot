@@ -225,4 +225,32 @@ inline bool parse_bus_voltage_current(const Frame &frame, BusVoltageCurrent &val
 	return true;
 }
 
+// Shared by the NuttX and in-memory transports. A corrupted sample
+// invalidates the last velocity immediately, even under fast-math.
+enum class MotionFrame { Other, Heartbeat, Encoder, Invalid };
+
+template<class Axis>
+MotionFrame receive_motion(Axis &axis, const Frame &frame, uint64_t now)
+{
+	if (frame.remote_request || frame.id > 0x7ff) { return MotionFrame::Other; }
+
+	if (parse_heartbeat(frame, axis.heartbeat)) {
+		axis.heartbeat_timestamp = now;
+		return MotionFrame::Heartbeat;
+	}
+
+	if (!parse_encoder_estimates(frame, axis.encoder)) { return MotionFrame::Other; }
+
+	for (unsigned offset = 0; offset <= 4; offset += 4) {
+		if ((get_le<uint32_t>(frame.data + offset) & 0x7f800000U) == 0x7f800000U) {
+			axis.encoder = {};
+			axis.encoder_timestamp = 0;
+			return MotionFrame::Invalid;
+		}
+	}
+
+	axis.encoder_timestamp = now;
+	return MotionFrame::Encoder;
+}
+
 } // namespace odrive_can

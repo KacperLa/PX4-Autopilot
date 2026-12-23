@@ -33,6 +33,29 @@ no kill, lockdown, termination, calibration or failsafe flags.
 | 2 | `odrive_can start shadow` | Live sensors and passive wheel feedback. Read-only CAN descriptor, no driver frame writes. |
 | 3 | Hardware | Requires the hardware selector, explicit confirm argument, balance enabled and shadow disabled. Physical output still requires existing arming, preconditions and safety gates. |
 | 4, 5 | Right or left commissioning | Separate one-shot session. Requires the matching bench selector, explicit confirm argument and both balance and shadow off. See COMMISSIONING.md. |
+| 6 | `odrive_can start monitor` | Driver alone. Read-write descriptor, all application frames blocked, including stop. |
+| 7 | `odrive_can start query` | Same driver plus idle-only diagnostic remote requests. These can refresh a drive watchdog. |
+
+Both driver-only sessions require both balance parameters off and a fresh
+disarm. They publish feedback, drive diagnostics and odometry without
+starting the controller or mixer. Loss of disarm or a parameter notification
+revokes monitoring. Neither session commands idle, so verify the drives
+are already idle independently. Monitor cannot resolve an initialization
+timeout or fetch telemetry that is only available by remote request.
+
+For live shadow or hardware sessions, start `ron_controller` and
+`ron_mixer` separately before the driver. Each is a PX4 work item.
+The driver publishes ron_control_sample, the controller publishes ron_effort
+and the mixer returns ron_wheel_demand. Only the driver accesses CAN.
+A missing, mismatched or late response revokes the session (fault 11).
+Stop the driver before stopping either stage. Bench and simulation remain
+separate. On the unified image the serial simulator uses the same controller and
+mixer work items. Start both before simulation. The virtual backend shares
+CANSimple motion decoding, fault details and torque encoding with the real
+driver. It retains its simulated clock, gains, fault latch and virtual
+closed-loop state. The receiver waits for a matching reply for less than
+one nominal control period and trips on failure. It never opens CAN.
+This tests the work items, not NuttX, bus timing or hardware arming.
 
 Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
 or heartbeat data prevents a valid shadow calculation. The drive must

@@ -168,7 +168,6 @@ void ODriveCAN::balance()
 	in.tilt = _param_tilt.get();
 	in.rate_limit = _param_rate_limit.get();
 
-	BalanceOutput out{};
 	const bool enabled = authority == ron::Authority::Balance;
 	const int sat_ms = _param_bal_sat.get();
 	const int run_ms = _param_bal_run.get();
@@ -178,8 +177,98 @@ void ODriveCAN::balance()
 				&& _param_command_timeout_ms.get() >= 40 && _param_watchdog_ms.get() <= 500
 				&& _param_heartbeat_timeout_ms.get() >= 50 && _param_heartbeat_timeout_ms.get() <= 300
 				&& _param_feedback_timeout_ms.get() >= 20 && _param_feedback_timeout_ms.get() <= 2000;
+	const ControlCycle cycle{in, attitude, rates, now, elapsed, mode, sat_ms, run_ms, gate,
+				 active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings};
+#ifdef RON_UNIFIED
+	// Immediate faults never wait for an asynchronous reply.
+	if (gate == ron::Gate::Fault || !feedback || !valid_q || !settings) {
+		finish_cycle(cycle, {}, false);
+		return;
+	}
+
+	_cycle = cycle;
+	_pending = true;
+	ron_control_sample_s sample_msg{};
+	sample_msg.timestamp = now;
+	ron::copy_sample(sample_msg, in);
+
+	if (!_sample_pub.publish(sample_msg)) { revoke_pipeline(); }
+#else
+	BalanceOutput out{};
+	const bool valid = ron_balance_step(&in, &out);
+	finish_cycle(cycle, out, valid);
+#endif
+}
+
+#ifdef RON_UNIFIED
+void ODriveCAN::revoke_pipeline()
+{
+	_pending = false;
+	_revoked = true;
+	_dwell = {};
+	_shadow = {};
+	enter_fault("missing or invalid controller/mixer reply", 11);
+	diagnostics(hrt_absolute_time(), false);
+}
+
+void ODriveCAN::consume_demand()
+{
+	ron_wheel_demand_s reply{};
+	const auto stamp = _cycle.now;
+
+	if (!_demand_sub.update(&reply) || reply.timestamp != stamp
+	    || !ron::fresh(hrt_absolute_time(), stamp, 3999)) {
+		revoke_pipeline();
+		return;
+	}
+
+	_pending = false;
+	const auto &in = _cycle.in;
+
+	if (reply.valid && !ron::bounded_demand(in, reply.right, reply.left)) {
+		revoke_pipeline();
+		return;
+	}
+
+	// Reject new drive errors or a changed arming state during calculation.
+	receive_frames();
+	const auto now = hrt_absolute_time();
+
+	if (_detail[0].trip || _detail[1].trip || !axes_ready(now)
+	    || !ron::feedback_valid(now, _cycle.attitude.timestamp_sample, _cycle.rates.timestamp_sample,
+				    _axes[0].encoder_timestamp, _axes[1].encoder_timestamp, _cycle.elapsed)
+	    || !ron::fresh(now, stamp, 3999)) {
+		revoke_pipeline();
+		return;
+	}
+
+	finish_cycle(_cycle, {reply.right, reply.left}, reply.valid);
+	report_feedback(now, _state == DriverState::Active && _last_control_update == _balance_tick);
+}
+#endif
+
+void ODriveCAN::finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool valid)
+{
+	const auto &[in, attitude, rates, now, elapsed, mode, sat_ms, run_ms, original_gate,
+		     active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings] = cycle;
+	actuator_armed_s armed{};
+	vehicle_status_s status{};
+	_armed_sub.copy(&armed);
+	_status_sub.copy(&status);
+	const auto check = hrt_absolute_time();
+	const auto gate = ron::gate(check, armed, status, _saw_disarm, _state == DriverState::Disarmed,
+				    _state == DriverState::FaultLatched);
+	const bool disarmed = gate == ron::Gate::Disarmed;
+#ifdef RON_UNIFIED
+	if (gate != original_gate || (shadow && !ron::disarmed(check, armed, status))
+	    || (disarmed && _state != DriverState::Disarmed)
+	    || !ron::fresh(check, now, 3999)) {
+		revoke_pipeline();
+		return;
+	}
+#endif
 	const bool configured = enabled && settings;
-	const bool upright = valid_q && ron_balance_step(&in, &out);
+	const bool upright = valid_q && valid;
 	const bool evaluated = (active || shadow) && feedback && upright && cg_valid && protections;
 	BalanceTerms terms{};
 	uint32_t warnings{};
@@ -345,7 +434,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
 #ifdef RON_UNIFIED
-	const bool query_allowed = ron::can_write(_session);
+	const bool query_allowed = ron::can_write(_session) || _session == ron::Session::Query;
 #else
 	const bool query_allowed = true;
 #endif
@@ -378,7 +467,8 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		const uint8_t node = configured_node(_poll_index % 2);
 		_poll_index = (_poll_index + 1) % 8;
 		_last_detail_request = now;
-		transmit(Frame{make_id(node, cmd), 8, {}, true});
+		transmit(cmd == Command::GetBusVoltageCurrent ? get_bus_voltage_current(node)
+			 : Frame{make_id(node, cmd), 8, {}, true});
 	}
 
 	if (_fault_id && !_diag.fault) {

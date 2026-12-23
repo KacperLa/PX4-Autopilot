@@ -257,6 +257,9 @@ set(msg_files
 	VehicleTorqueSetpoint.msg
 	VelocityLimits.msg
 	Vtx.msg
+	RonControlSample.msg
+	RonEffort.msg
+	RonWheelDemand.msg
 	RonBalanceCg.msg
 	RonBalanceStatus.msg
 	RonBalanceTrace.msg

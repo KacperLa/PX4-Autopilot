@@ -100,6 +100,7 @@
 #include <uORB/topics/ron_odometry.h>
 #include <drivers/actuators/odrive_can/Session.hpp>
 #include <drivers/actuators/odrive_can/VirtualDrive.hpp>
+#include <drivers/actuators/odrive_can/HilPipeline.hpp>
 #endif
 #include <uORB/topics/ron_balance_cg.h>
 #include <uORB/topics/ron_drive_clear.h>
@@ -189,6 +190,7 @@ private:
 #ifdef RON_UNIFIED
 	ron::SimulationEpoch _ron_epoch{};
 	ron::VirtualDrive _ron_virtual{};
+	ron::HilPipeline _ron_pipeline{};
 	ron::Odometry _ron_odom{};
 	bool _ron_with_odom{};
 	bool _ron_bus_mode{};

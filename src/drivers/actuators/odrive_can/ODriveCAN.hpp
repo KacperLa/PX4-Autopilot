@@ -43,6 +43,10 @@
 #include "WheelJournal.hpp"
 #ifdef RON_UNIFIED
 #include "Session.hpp"
+#include "ControlSample.hpp"
+#include <uORB/SubscriptionCallback.hpp>
+#include <uORB/topics/ron_control_sample.h>
+#include <uORB/topics/ron_wheel_demand.h>
 #endif
 #include <uORB/topics/actuator_outputs.h>
 #include <uORB/topics/actuator_test.h>
@@ -110,6 +114,27 @@ private:
 	bool _fast_dma{};
 	ron::SimulationPoll _poll{};
 	bool session_disarmed();
+	void monitor();
+	uORB::Publication<ron_control_sample_s> _sample_pub{ORB_ID(ron_control_sample)};
+	uORB::SubscriptionCallbackWorkItem _demand_sub{this, ORB_ID(ron_wheel_demand)};
+	bool _registered{};
+	bool _pending{};
+	void consume_demand();
+	void revoke_pipeline();
+#endif
+	struct ControlCycle {
+		BalanceInput in;
+		vehicle_attitude_s attitude;
+		vehicle_angular_velocity_s rates;
+		hrt_abstime now, elapsed;
+		int mode, sat_ms, run_ms;
+		ron::Gate original_gate;
+		bool active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings;
+	};
+	void finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool valid);
+	void report_feedback(hrt_abstime now, bool poll_bus);
+#ifdef RON_UNIFIED
+	ControlCycle _cycle{};
 #endif
 	void balance();
 	void update_odometry();
