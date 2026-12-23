@@ -188,6 +188,45 @@ int main() {
 		assert(healthy_stop ? polls[bad]>=4 : polls[bad]==0);
 		assert(scenario==8 ? polls[1-bad]==0 : polls[1-bad]>=4);
 	}
+	// Shared ODrive with one reply slot. Drop one reply or all replies
+	// on the selected axis. Verify the original deadline remains binding.
+	for (unsigned bad : {0u, 1u}) for (bool silent : {false, true}) {
+		ODriveCAN d;
+		d._session = ron::Session::Recover;
+		for (auto &a : d._axes) { a.heartbeat.axis_state = 1; }
+		unsigned queries[2]{};
+		uint64_t last = 0, first = 0;
+		for (unsigned tick = 0; tick < 250; ++tick) {
+			clock_us = 1000000 + 4000 * tick;
+			d.refresh();
+			d.service_links(clock_us);
+			assert(d.tx.size() <= 1);
+			for (const auto &q : d.tx) {
+				assert(q.remote_request && command(q.id) == Command::GetMotorError);
+				assert(clock_us - last >= 12000);
+				last = clock_us;
+				const auto i = node_id(q.id);
+				++queries[i];
+				if (i == bad && queries[i] == 1) { first = clock_us; }
+				if (i == bad && (silent || queries[i] == 1)) { continue; }
+				d._link[i].reply(clock_us + 1000);
+				d._link[i].reply(clock_us + 1500);
+				assert(d._link[i].answered == clock_us + 1000);
+			}
+			d.tx.clear();
+		}
+		auto &l = d._link[bad];
+		assert(!d._link[1-bad].isolated && queries[1-bad] >= 9);
+		assert(l.retries == 1 && l.isolated == silent);
+		if (silent) {
+			assert(l.failure == ron::DriveLink::Failure::Reply && queries[bad] == 2);
+			assert(l.failed_at == first + 84000);
+			l.reply(clock_us);
+			assert(!l.confirmed(clock_us));
+		} else {
+			assert(l.replies >= 9 && !l.failed_at);
+		}
+	}
 	// Real torque path, fake transport. Fail each write separately or lose the bus.
 	for (int fault=0; fault<8; ++fault) {
 		ODriveCAN d;

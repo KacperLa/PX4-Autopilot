@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "Session.hpp"
+#include "DriveLink.hpp"
 #include "DriveDiagnostics.hpp"
 #include "DiagnosticRequest.hpp"
 #include <cassert>
@@ -33,6 +34,7 @@ struct ODriveCAN {
         uint64_t heartbeat_timestamp{}, encoder_timestamp{}, bus_timestamp{};
     } _axes[2];
     ron::DriveDetail _detail[2]{};
+    ron::DriveLink _link[2]{};
     ron::ClearGuard _clear{};
     ron_drive_status_s _diag{};
     struct { void publish(const ron_drive_status_s &){} } _diag_pub;
@@ -88,15 +90,17 @@ int main(){
     for(unsigned side:{0u,1u}) for(unsigned fault:{2048u,256u,0x80000000u}){
         ODriveCAN d;
         d.tick();
+        for(auto &link:d._link){link.requested=now_us-500;link.reply(now_us);}
         d.hb(side,fault); d.hb(1-side); d.tick();
         assert(d._diag.clear_ready && d._state==State::FaultLatched && !d.clears);
         d.request();
-        for(int i=0;i<5;++i){
+        for(int i=0;i<6;++i){
             auto bad=d;
             if(i==0) bad._clear_sub.req.left=2;
             if(i==1) bad.hb(side,42);
             if(i==2) bad._axes[0].heartbeat_timestamp=1;
             if(i==3) bad._clear_sub.req.echo--;
+            if(i==5) bad._link[side].answered=0;
             bad.tick(i!=4);
             assert(!bad.clears && bad._state==State::FaultLatched);
         }

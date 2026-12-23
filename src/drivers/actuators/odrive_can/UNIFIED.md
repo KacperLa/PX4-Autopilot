@@ -162,6 +162,18 @@ inhibit motion. The same check covers the inactive wheel during a bench
 pulse. Monitor, shadow and simulation never send physical queries. No
 traffic is guaranteed while the driver is stopped or between sessions.
 
+In query and recovery, stagger motor-error requests by at least 12 ms.
+Optional diagnostic reads wait for both replies and a gap after the last
+health request. If a reply is missing, allow one repeat only for an idle
+axis with fresh feedback at or after 32 ms, strictly inside the original
+80 ms window. This can refresh the drive watchdog once. A late response
+cannot undo isolation. Clears and motor commands are never retried by
+this mechanism. No diagnostic retry is permitted in hardware or bench.
+Inspect per-axis reply and retry counts and the latched isolation reason
+in driver status before ending a session. A reply timeout identifies a
+missing timely reply, without distinguishing a dropped request from a
+dropped response. Verify on the physical board before relying on recovery.
+
 Initial timing choices for the 250 ms watchdog on Ron (pending bench
 validation) are 200 ms for initial acquisition, 30 ms maximum encoder age,
 150 ms maximum heartbeat age, 80 ms for an error response and 150 ms for

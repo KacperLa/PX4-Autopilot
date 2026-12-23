@@ -245,7 +245,7 @@ void ODriveCAN::receive_frames()
 			const bool detail = _detail[axis_index].receive(now, frame);
 #ifdef RON_UNIFIED
 			if (detail && odrive_can::command(frame.id) == odrive_can::Command::GetMotorError) {
-				_link[axis_index].answered = now;
+				_link[axis_index].reply(now);
 			}
 #else
 			(void)detail;
@@ -690,15 +690,23 @@ void ODriveCAN::service_links(hrt_abstime now)
 			 || _session == ron::Session::Recover)) { return; }
 
 	bool failed[AxisCount]{};
+	const bool diagnostic = _session == ron::Session::Query || _session == ron::Session::Recover;
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		auto &link = _link[i];
 		const auto &axis = _axes[i];
 		const bool idle = axis.heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle);
 		const bool idle_required = _revoked || _state == DriverState::Disarmed
 					   || _state == DriverState::FaultLatched || (_bench.motor && _bench.motor != i + 1);
-		const auto action = link.step(now, axis.heartbeat_timestamp, axis.encoder_timestamp, idle, idle_required);
-		if (action == Action::Isolate || (action == Action::Query &&
-		    !transmit(Frame{make_id(configured_node(i), Command::GetMotorError), 8, {}, true}))) {
+		// Space the two axes on the shared dual-axis board in diagnostic
+		// sessions. Always evaluate both safety deadlines even without a slot.
+		const bool slot = !diagnostic || _link[1 - i].spaced(now);
+		const auto action = link.step(now, axis.heartbeat_timestamp, axis.encoder_timestamp, idle, idle_required,
+					      slot, diagnostic);
+		if (action == Action::Isolate) {
+			failed[i] = true;
+		} else if (action == Action::Query &&
+			   !transmit(Frame{make_id(configured_node(i), Command::GetMotorError), 8, {}, true})) {
+			link.fail(now, ron::DriveLink::Failure::Write);
 			failed[i] = true;
 		}
 	}
@@ -882,6 +890,10 @@ int ODriveCAN::print_status()
 #ifdef RON_BALANCE
 #ifdef RON_UNIFIED
 	PX4_INFO("CAN isolated R/L %d %d", (int)_link[0].isolated, (int)_link[1].isolated);
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const auto &l = _link[i];
+		PX4_INFO("axis %u health replies %" PRIu32 " retries %" PRIu32 " isolation %s", i, l.replies, l.retries, l.reason());
+	}
 #endif
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
 #endif

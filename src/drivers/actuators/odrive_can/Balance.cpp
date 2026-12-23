@@ -14,6 +14,15 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const bool recovery = false;
 	const bool query_allowed = true;
 #endif
+	// Clear requires confirmed links. Polling a new health sample must
+	// not itself look like a failed idle confirmation after a clear.
+#ifdef RON_UNIFIED
+	const bool confirmed = _link[0].confirmed(now) && _link[1].confirmed(now);
+	const bool detail_slot = _link[0].spaced(now) && _link[1].spaced(now) && confirmed;
+#else
+	const bool confirmed = true;
+	const bool detail_slot = true;
+#endif
 	const bool ready = query_allowed && safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
 			   && ron::fresh(now, _axes[0].heartbeat_timestamp, hb_timeout * 1000)
 			   && ron::fresh(now, _axes[1].heartbeat_timestamp, hb_timeout * 1000);
@@ -50,7 +59,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 					 && _diag.flags[i] == ron::error_flags(_axes[i].heartbeat);
 		}
 	}
-	const bool eligible = ready && !healthy && (!recovery || !_clear.sent);
+	const bool eligible = ready && confirmed && !healthy && (!recovery || !_clear.sent);
 	ron_drive_clear_s request{};
 
 	if (_clear_sub.update(&request) && (!recovery || !_clear.sent)
@@ -70,7 +79,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 
 		_clear.sent = hrt_absolute_time();
 
-	} else if (query_allowed && (recovery ? ready : _state == DriverState::Disarmed) && valid_nodes && now - _last_detail_request >= 50000
+	} else if (detail_slot && query_allowed && (recovery ? ready : _state == DriverState::Disarmed) && valid_nodes && now - _last_detail_request >= 50000
 		   && _axes[0].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && _axes[1].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
@@ -95,14 +104,17 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		_diag.last_fault = _fault_id;
 	}
 
-	if (now - _diag.timestamp < 200000 && _diag.fault == _fault_id && _diag.clear_result == _clear.result) {
+	// Poll and report periods are harmonics. Do not sample a pending
+	// transaction forever when the first confirmed pair arrives between reports.
+	const bool clear_ready = eligible && _clear.result != 1 && (!recovery || !_clear.sent);
+	if (!(clear_ready && !_diag.clear_ready) && now - _diag.timestamp < 200000 && _diag.fault == _fault_id && _diag.clear_result == _clear.result) {
 		return;
 	}
 
 	_diag.timestamp = now;
 	_diag.clear_result = _clear.result;
 	_diag.clear_echo = _clear.echo;
-	_diag.clear_ready = eligible && _clear.result != 1 && (!recovery || !_clear.sent);
+	_diag.clear_ready = clear_ready;
 	_diag.fault = _fault_id;
 	_diag.driver_state = static_cast<uint8_t>(_state);
 	_diag.rx_frames = _rx_frame_count;
