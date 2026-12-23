@@ -29,12 +29,13 @@ impl Wire {
         match self {
             Self::Direct(d) => d.exchange(t),
             Self::Node(s) => {
-                s.write_all(&t.payload[..92])?;
+                let reply = if t.payload_length == 96 { 116 } else { 56 };
+                s.write_all(&t.payload[..t.payload_length as usize])?;
                 let mut p = TUNNEL_DATA {
-                    payload_length: 56,
+                    payload_length: reply,
                     ..Default::default()
                 };
-                s.read_exact(&mut p.payload[..56])?;
+                s.read_exact(&mut p.payload[..reply as usize])?;
                 Ok(p)
             }
         }
@@ -174,7 +175,19 @@ pub fn run(args: &[String]) -> Result<()> {
     let path = CString::new(env::var("RON_MODEL")?)?;
     ensure!(unsafe { load_plant(path.as_ptr()) } != 0);
     ensure!(args.len() <= 2 && args.get(1).is_none_or(|x| CASES.contains(&x.as_str())));
-    let mut wire = if args[0] == "hil-suite" {
+    let hil_odom = args[0] == "hil-odom";
+    let mut wire = if hil_odom {
+        ensure!(
+            matches!(
+                args.get(1).map(String::as_str),
+                Some("ramp" | "reverse" | "circle" | "square")
+            ),
+            "choose a driving case"
+        );
+        Some(Wire::Node(node_socket()?.ok_or_else(|| {
+            anyhow::anyhow!("PX4 bridge socket required")
+        })?))
+    } else if args[0] == "hil-suite" {
         Some(Wire::open()?)
     } else {
         None
@@ -184,7 +197,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if args.get(1).is_some_and(|s| s != case) {
             continue;
         }
-        if let Err(e) = episode(case, &mut wire) {
+        if let Err(e) = episode(case, &mut wire, hil_odom) {
             eprintln!("{case} FAIL {e}");
             if wire.is_some() {
                 return Err(e);
@@ -195,7 +208,7 @@ pub fn run(args: &[String]) -> Result<()> {
     ensure!(failed == 0, "{failed} failed");
     Ok(())
 }
-fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
+fn episode(case: &str, wire: &mut Option<Wire>, hil_odom: bool) -> Result<()> {
     unsafe {
         brake(-1);
         slick(-1);
@@ -235,7 +248,8 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         "ramp" => 3000,
         _ => 1000,
     };
-    let compare = wire.is_none() && matches!(case, "circle" | "square" | "reverse" | "ramp");
+    let compare =
+        (wire.is_none() || hil_odom) && matches!(case, "circle" | "square" | "reverse" | "ramp");
     let mut gyro_heading = 0.;
     let mut prev_rate = 0.;
     let mut sum_sq = 0.;
@@ -364,19 +378,42 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
         });
         ensure!(nominal.trip == 0, "nominal reference tripped");
         let mut t = packet(&s, &pose, case);
+        if compare {
+            // Integrate simulated body gyro, never feed ground-truth heading or XY to PX4.
+            let rate = (v[4] * v[2].cos() - v[1] * v[2].sin()) / v[0].cos();
+            gyro_heading += (prev_rate + rate) * 0.002;
+            prev_rate = rate;
+        }
+        let yaw = (gyro_heading + PI).rem_euclid(TAU) - PI;
+        if hil_odom {
+            t.payload[..4].copy_from_slice(b"RVC2");
+            t.payload[92..96].copy_from_slice(&(yaw as f32).to_le_bytes());
+            t.payload_length = 96;
+        }
         if let Some(w) = wire {
             t = w.exchange(t)?;
         } else {
             unsafe { virtual_step(t.payload.as_mut_ptr()) }
         };
         if compare {
-            // Integrate simulated body gyro, never feed ground-truth heading or XY to PX4.
-            let rate = (v[4] * v[2].cos() - v[1] * v[2].sin()) / v[0].cos();
-            gyro_heading += (prev_rate + rate) * 0.002;
-            prev_rate = rate;
             let mut out = [0f32; 3];
-            let yaw = (gyro_heading + PI).rem_euclid(TAU) - PI;
-            let valid = unsafe { virtual_odometry(n, -s.lean, yaw as f32, out.as_mut_ptr()) };
+            let valid = if hil_odom {
+                let p = &t.payload;
+                ensure!(&p[..4] == b"RVO2" && &p[56..60] == b"ROM1" && word(p, 4) == n);
+                let tick = 1 + u64::from(n) * 4000;
+                for (offset, expected) in [(60, tick), (68, tick), (76, 1)] {
+                    ensure!(
+                        u64::from_le_bytes(p[offset..offset + 8].try_into()?) == expected,
+                        "odometry continuity at {n}"
+                    );
+                }
+                for (i, x) in out.iter_mut().enumerate() {
+                    *x = f32::from_bits(word(p, 84 + 4 * i));
+                }
+                word(p, 112) as i32
+            } else {
+                unsafe { virtual_odometry(n, -s.lean, yaw as f32, out.as_mut_ptr()) }
+            };
             ensure!(valid == i32::from(n != 0), "invalid odometry at {n}");
             if n != 0 {
                 let err = (pose[0] - out[0] as f64).hypot(pose[1] + out[1] as f64);
@@ -390,7 +427,10 @@ fn episode(case: &str, wire: &mut Option<Wire>) -> Result<()> {
             }
         }
         let p = &t.payload;
-        ensure!(&p[..4] == b"RVO1" && word(p, 4) == n, "sequence mismatch");
+        ensure!(
+            &p[..4] == if hil_odom { b"RVO2" } else { b"RVO1" } && word(p, 4) == n,
+            "sequence mismatch"
+        );
         let r = unsafe { p.as_ptr().cast::<Reply>().read_unaligned() };
         ensure!(r.right.abs() <= 8. && r.left.abs() <= 8.);
         motion |= r.right.abs() > 0.01 && r.left.abs() > 0.01;

@@ -253,7 +253,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if matches!(
         args.first().map(String::as_str),
-        Some("suite" | "hil-suite")
+        Some("suite" | "hil-suite" | "hil-odom")
     ) {
         return scenarios::run(&args);
     }

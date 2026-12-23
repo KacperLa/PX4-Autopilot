@@ -228,9 +228,28 @@ by the driver, before uORB transport. It uses decoded virtual encoder turns,
 simulated pitch and integrated body gyro. Only the scorer reads reference
 XY and heading. Each 4 ms sample after initialization must be valid with
 position error under 5 cm and heading error under 0.02 rad. These are
-simulation regression limits. They do not bound real drift. HIL does not
+simulation regression limits. They do not bound real drift. Legacy HIL does not
 yet transport odometry.
 
 Use the matching freebase XML with 177 mm tires and 235 mm center spacing.
 The torso capsule radius is a 65 mm approximation for floor clearance.
 Simulated inertia, slip and IMU noise still need hardware validation.
+
+### Pixhawk odometry comparison
+
+With the unified image and a confirmed disarmed simulation session, start a
+fresh ron-px4 hil bridge with a private socket and isolated CData registry.
+Set RON_PX4_SOCKET to that socket and run the release binary with
+`hil-odom ramp`, `hil-odom reverse`, `hil-odom circle` or `hil-odom square`.
+Each invocation needs a new bridge. This opt-in path runs the estimate on
+the Pixhawk. Legacy hil-suite keeps its original packet lengths.
+RVC2 appends float32 integrated FRD gyro heading at byte 92. RVO2 adds
+a 60 byte ROM1 record at byte 56. The controller receives no reference XY.
+The timing counter measures lockstep iterations over 4 ms, without dropping
+physics steps. Simulated clocks advance 4 ms per reply.
+
+ROM1 is also sent separately on the balance telemetry stream in the physical
+driver path. Little endian layout after magic is three u64 timestamps
+(publication, sample, segment origin), seven f32 fields in RonOdometry.msg
+order, then u32 validity. Physical data uses boot time, HIL uses episode
+time. HIL never publishes simulated samples into the physical uORB topic.
