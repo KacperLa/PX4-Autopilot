@@ -67,6 +67,16 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NUTTX_DEFCONFIG
 set(NUTTX_SRC_DIR  ${PX4_SOURCE_DIR}/platforms/nuttx/NuttX)
 if(PX4_NUTTX_TREE_DIR)
 	set(nuttx_tree_dir ${PX4_NUTTX_TREE_DIR})
+elseif(PX4_BOARD STREQUAL "px4_fmu-v5" AND PX4_BOARD_LABEL STREQUAL "ron")
+	set(ron_prepare ${PX4_BOARD_DIR}/ron_nuttx.py)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ron_prepare})
+	execute_process(
+		COMMAND ${PYTHON_EXECUTABLE} ${ron_prepare} ${NUTTX_SRC_DIR} ${PX4_BINARY_DIR} ${NUTTX_DEFCONFIG}
+		OUTPUT_VARIABLE nuttx_tree_dir OUTPUT_STRIP_TRAILING_WHITESPACE
+		RESULT_VARIABLE ron_prepare_result)
+	if(NOT ron_prepare_result EQUAL 0 OR NOT EXISTS "${nuttx_tree_dir}/nuttx/Kconfig")
+		message(FATAL_ERROR "Unable to isolate Ron NuttX build")
+	endif()
 else()
 	set(nuttx_tree_dir ${NUTTX_SRC_DIR})
 endif()

@@ -97,3 +97,29 @@ shadow using an independent CAN monitor, check shadow telemetry and
 command inhibition, then verify shutdown and fresh session requirements.
 Treat every step as unverified until measured. Never qualify real motion
 from a simulated pass.
+
+## FMUv5 CAN clock regression
+
+The Ron unified application builds NuttX in a private source tree under
+its build directory. Shared in-source NuttX objects can outlive the
+configuration that produced them. In particular a previous simulation
+build can leave stm32_rcc.o without CAN1EN even while .config lists CAN1.
+That leaves /dev/can0 registered but opening it times out before any frames.
+
+After changing NuttX sources, rerun CMake so the private tree reflects the
+tracked source revisions and changes. Add new source files to the Git index
+before configuration. Inspect the final ELF independently with
+
+    python3 boards/px4/fmu-v5/check_ron_clock.py arm-none-eabi-objdump build/px4_fmu-v5_ron/px4_fmu-v5_ron.elf
+
+The packaging step checks this automatically. A different compiler can
+produce a different instruction sequence. If the check cannot identify
+the clock write, inspect stm32_clockconfig and update the verifier before
+deploying. The relevant STM32F76x register is RCC_APB1ENR bit 25.
+
+For an isolated bench check, disconnect external CAN with power off.
+With independent Pixhawk power and both balance flags off, start only
+monitor mode. Confirm CAN baud 1000000, publication of ron_drive_status,
+zero writes, inactive mixer and controller, then stop the monitor. Zero
+incoming frames are expected with no cable. This does not verify wiring
+or drive response.

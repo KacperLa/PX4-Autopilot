@@ -437,9 +437,17 @@ else()
 		target_link_libraries(px4 PRIVATE romfs)
 	endif()
 
+	set(ron_clock_check)
+	set(ron_clock_script)
+	if(PX4_CONFIG STREQUAL "px4_fmu-v5_ron")
+		set(ron_clock_script ${PX4_BOARD_DIR}/check_ron_clock.py)
+		set(ron_clock_check COMMAND ${PYTHON_EXECUTABLE} ${ron_clock_script} ${CMAKE_OBJDUMP} $<TARGET_FILE:px4>)
+	endif()
+
 	add_custom_command(OUTPUT ${PX4_BINARY_OUTPUT}
+		${ron_clock_check}
 		COMMAND ${CMAKE_OBJCOPY} -O binary ${PX4_BINARY_DIR_REL}/${FW_NAME} ${PX4_BINARY_OUTPUT}
-		DEPENDS px4
+		DEPENDS px4 ${ron_clock_script}
 	)
 endif()
 
