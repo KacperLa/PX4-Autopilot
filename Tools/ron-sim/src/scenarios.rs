@@ -634,3 +634,110 @@ fn episode(case: &str, wire: &mut Option<Wire>, hil_odom: bool) -> Result<()> {
     }
     Ok(())
 }
+
+// No route or controller here. The bridge replaces the empty reference fields
+// from Ron Core. RCN2 cannot be accepted as a normal scripted RVC2 request.
+pub fn core() -> Result<()> {
+    let count: u32 = env::args()
+        .nth(2)
+        .ok_or_else(|| anyhow::anyhow!("core STEPS"))?
+        .parse()?;
+    ensure!((1..=250_000).contains(&count));
+    let path = CString::new(env::var("RON_MODEL")?)?;
+    ensure!(unsafe { load_plant(path.as_ptr()) } != 0);
+    unsafe {
+        brake(-1);
+        slick(-1);
+        reset_plant(0.)
+    };
+    let mut wire = Wire::Node(node_socket()?.ok_or_else(|| anyhow::anyhow!("bridge required"))?);
+    let (mut heading, mut prev) = (0., 0.);
+    let start = Instant::now();
+    for seq in 0..count {
+        let mut v = [0.; 9];
+        let mut pose = [0.; 5];
+        unsafe {
+            measure(v.as_mut_ptr());
+            trajectory(pose.as_mut_ptr())
+        };
+        ensure!(v.iter().chain(&pose).all(|x| x.is_finite()));
+        let rate = (v[4] * v[2].cos() - v[1] * v[2].sin()) / v[0].cos();
+        heading += (rate + prev) * 0.002;
+        prev = rate;
+        let s = Sample {
+            seq,
+            lean: v[0] as _,
+            rate: v[1] as _,
+            roll: v[2] as _,
+            roll_rate: v[3] as _,
+            yaw_rate: v[4] as _,
+            right: v[5] as _,
+            left: v[6] as _,
+            ..Default::default()
+        };
+        let mut t = packet(&s, &pose, "core");
+        t.payload_length = 96;
+        t.payload[..4].copy_from_slice(b"RCN2");
+        t.payload[92..96]
+            .copy_from_slice(&(((heading + PI).rem_euclid(TAU) - PI) as f32).to_le_bytes());
+        let reply = wire.exchange(t)?;
+        let p = &reply.payload;
+        ensure!(
+            &p[..4] == b"RVO2" && word(p, 4) == seq && word(p, 16) == 0,
+            "fault or mismatched step {seq}"
+        );
+        let [r, l] = [8, 12].map(|k| f32::from_bits(word(p, k)));
+        ensure!(r.abs() <= 8. && l.abs() <= 8.);
+        if seq % 25 == 0 || seq + 1 == count {
+            println!("{seq} {} {} {}", pose[0], -pose[1], -pose[2]);
+        }
+        for _ in 0..4 {
+            unsafe { advance(r.into(), l.into(), 0., 0.) }
+        }
+        let deadline = start + Duration::from_millis(4 * (u64::from(seq) + 1));
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    }
+    Ok(())
+}
+
+// Host-side firmware endpoint for integration tests over a pseudo-terminal.
+// Reuse the firmware virtual CAN decoder, controller and odometry encoder.
+pub fn virtual_px4() -> Result<()> {
+    unsafe extern "C" {
+        fn virtual_reply(packet: *mut u8);
+    }
+    let mut input = PeekReader::new(std::io::stdin().lock());
+    let mut output = std::io::stdout().lock();
+    let mut seq = 0u32;
+    loop {
+        let (h, m) = mavlink::read_v2_msg::<MavMessage, _>(&mut input)?;
+        let MavMessage::TUNNEL(mut t) = m else {
+            anyhow::bail!("expected tunnel")
+        };
+        ensure!(
+            (
+                h.system_id,
+                h.component_id,
+                t.target_system,
+                t.target_component
+            ) == (254, 191, 1, 1)
+        );
+        ensure!(t.payload_length == 96 && &t.payload[..4] == b"RVC2" && word(&t.payload, 4) == seq);
+        // SAFETY: MAVLink TUNNEL has 128 bytes, reply needs 116.
+        unsafe { virtual_reply(t.payload.as_mut_ptr()) };
+        t.payload_length = 116;
+        t.target_system = 254;
+        t.target_component = 191;
+        mavlink::write_v2_msg(
+            &mut output,
+            MavHeader {
+                system_id: 1,
+                component_id: 1,
+                sequence: seq as u8,
+            },
+            &MavMessage::TUNNEL(t),
+        )?;
+        output.flush()?;
+        seq += 1;
+    }
+}

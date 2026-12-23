@@ -250,6 +250,12 @@ fn request_packet(s: &Sample, timed: bool, quiet: bool) -> TUNNEL_DATA {
 }
 
 fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("virtual-px4") {
+        return scenarios::virtual_px4();
+    }
+    if env::args().nth(1).as_deref() == Some("core") {
+        return scenarios::core();
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     if matches!(
         args.first().map(String::as_str),

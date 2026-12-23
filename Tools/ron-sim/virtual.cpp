@@ -10,7 +10,7 @@ extern "C" void virtual_step(uint8_t *packet)
 }
 
 // Host capture of the firmware publication, using only decoded CAN and IMU inputs.
-extern "C" int virtual_odometry(uint32_t seq, float pitch, float yaw, float *out)
+static int odometry(uint32_t seq, float pitch, float yaw, float *out, uint8_t *wire)
 {
     static ron::Odometry odom;
     if (!seq) { odom = {}; }
@@ -25,11 +25,31 @@ extern "C" int virtual_odometry(uint32_t seq, float pitch, float yaw, float *out
         float x_m, y_m, yaw_rad, speed_m_s, yaw_rate_rad_s, wheel_yaw_delta_rad, yaw_residual_rad;
         bool valid;
     } m{};
-    if (!odom.update(now, sample, m) || !m.valid || m.timestamp_sample != now || m.segment_start != 1) {
+    const bool updated = odom.update(now, sample, m);
+    m.timestamp = now;
+    if (wire) { ron::encode_odom(m, wire); }
+    if (!updated || !m.valid || m.timestamp_sample != now || m.segment_start != 1) {
         return 0;
     }
     out[0] = m.x_m;
     out[1] = m.y_m;
     out[2] = m.yaw_rad;
     return 1;
+}
+
+extern "C" int virtual_odometry(uint32_t seq, float pitch, float yaw, float *out)
+{
+    return odometry(seq, pitch, yaw, out, nullptr);
+}
+
+extern "C" void virtual_reply(uint8_t *p)
+{
+    uint32_t seq;
+    float lean, yaw, xyz[3];
+    memcpy(&seq, p + 4, 4);
+    memcpy(&lean, p + 8, 4);
+    memcpy(&yaw, p + 92, 4);
+    virtual_step(p);
+    memcpy(p, "RVO2", 4);
+    odometry(seq, -lean, yaw, xyz, p + 56);
 }

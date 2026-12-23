@@ -253,3 +253,17 @@ driver path. Little endian layout after magic is three u64 timestamps
 (publication, sample, segment origin), seven f32 fields in RonOdometry.msg
 order, then u32 validity. Physical data uses boot time, HIL uses episode
 time. HIL never publishes simulated samples into the physical uORB topic.
+
+## Ron Core navigation mode
+
+`ron-sim core STEPS` runs only the MuJoCo plant and sensor model at 250 Hz.
+It requires RON_MODEL and RON_PX4_SOCKET pointing to an isolated hil-core
+bridge. It sends RCN2 packets with empty motion references and receives
+RVO2 replies. Ground truth on stdout is step, forward X, left Y and yaw.
+The original scripted scenarios remain available as controller fixtures.
+
+`ron-sim virtual-px4` is the offline peer for the Ron the Helper pipeline
+test. It reads and writes binary MAVLink on standard input and output using
+the host build of the virtual drives, balance controller and odometry.
+See rust/ron-core/README.md in Ron the Helper for the automated PTY run.
+This path does not test board scheduling, serial hardware or physical drives.
