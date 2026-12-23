@@ -35,11 +35,12 @@ no kill, lockdown, termination, calibration or failsafe flags.
 | 4, 5 | Right or left commissioning | Separate one-shot session. Requires the matching bench selector, explicit confirm argument and both balance and shadow off. See COMMISSIONING.md. |
 | 6 | `odrive_can start monitor` | Driver alone. Read-write descriptor, all application frames blocked, including stop. |
 | 7 | `odrive_can start query` | Same driver plus idle-only diagnostic remote requests. These can refresh a drive watchdog. |
+| 8 | `odrive_can start recover confirm` | Explicit disarmed recovery for one dual-axis board. Allows diagnostic reads and one operator-requested board-wide clear. |
 
-Both driver-only sessions require both balance parameters off and a fresh
+All driver-only sessions require both balance parameters off and a fresh
 disarm. They publish feedback, drive diagnostics and odometry without
 starting the controller or mixer. Loss of disarm or a parameter notification
-revokes monitoring. Neither session commands idle, so verify the drives
+revokes monitoring. None commands idle, so verify the drives
 are already idle independently. Monitor cannot resolve an initialization
 timeout or fetch telemetry that is only available by remote request.
 
@@ -60,7 +61,7 @@ This tests the work items, not NuttX, bus timing or hardware arming.
 Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
 or heartbeat data prevents a valid shadow calculation. The drive must
 already be idle. Shadow cannot idle it, clear faults or request missing
-telemetry. No active fault clearing is available in the unified build.
+telemetry. Only the dedicated recovery session accepts a clear.
 Read-only CAN means no application writes. It does not mean electrical
 listen-only mode at the transceiver. A revoked physical session may keep
 requesting zero and idle until stopped. Treat unacknowledged writes as
@@ -74,6 +75,30 @@ driver grants a nonzero generation. New sessions and gaps over 100 ms
 require step zero. Stale packets cannot seed the next controller state.
 Simulation never automatically switches to a physical mode. The simulator
 exits on missed or invalid replies and never substitutes local control.
+
+## Operator recovery (one dual-axis ODrive)
+
+Isolate motion and resolve the original fault before clearing. Check the
+physical configuration first. Both nodes must belong to the same board.
+Stop the previous session and the controller and mixer. Keep PX4 disarmed
+and both balance flags off. Start recovery as above. With exclusive link
+access, use the explicit ron-link clear command in BALANCE.md. Starting
+recovery alone never clears anything. The client saves both pre-clear
+reports under ~/.local/state/ron-px4/recovery before sending its request.
+Absent subsystem detail is unknown, not evidence of a healthy subsystem.
+
+PX4 checks fresh idle heartbeats, node mapping, report echo and incident
+identity. One CAN clear addressed to the right node clears the entire board.
+No state, setpoint or controller mode frames are permitted. The driver
+stays faulted until both idle heartbeats are healthy and newer than the
+write. Failed delivery, lost confirmation or recurrence leaves it faulted.
+A retry requires a fresh session and operator request. Success maps to
+Disarmed (idle). No motion authority is restored.
+
+Diagnostic reads can refresh both watchdogs. Stopping recovery or switching
+to passive monitoring may trigger another expiry within 250 ms on Ron.
+This is not a transfer to motor control. Verify fault state again before
+any other session. The new recovery flow requires physical commissioning.
 
 ## Simulation and acceptance
 

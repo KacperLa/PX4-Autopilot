@@ -276,8 +276,19 @@ void ODriveCAN::publish_battery(hrt_abstime now)
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
 #ifdef RON_UNIFIED
-	if (!ron::can_write(_session) && !(_session == ron::Session::Query && !_revoked
-	    && ron::diagnostic_request(frame, configured_node(0), configured_node(1)))) { return false; }
+	if (!ron::can_write(_session)) {
+		const auto right = configured_node(0);
+		const auto left = configured_node(1);
+		const bool recovery = _session == ron::Session::Recover;
+		const bool query = (_session == ron::Session::Query || recovery)
+				   && ron::diagnostic_request(frame, right, left);
+		const auto node = odrive_can::node_id(frame.id);
+		const bool clear = recovery && _clear_window && !frame.remote_request && frame.length == 0
+				   && node == right && right != left && left < 63
+				   && odrive_can::command(frame.id) == odrive_can::Command::ClearErrors;
+
+		if (_revoked || (!query && !clear)) { return false; }
+	}
 #endif
 	if (odrive_can::node_id(frame.id) >= 63 || _fd < 0 || frame.id > 0x7ff || frame.length > 8) {
 		return false;
@@ -632,12 +643,20 @@ void ODriveCAN::monitor()
 {
 	if (!session_disarmed() || _parameter_update_sub.updated()) {
 		_revoked = true;
+#ifdef RON_BALANCE
+		if (_session == ron::Session::Recover) {
+			diagnostics(hrt_absolute_time(), false);
+		}
+#endif
 		close_can();
 		return;
 	}
 	receive_frames();
 	const auto stamp = hrt_absolute_time();
-	diagnostics(stamp, false);
+	const auto idle = static_cast<uint8_t>(odrive_can::AxisState::Idle);
+	const bool both_idle = _axes[0].heartbeat.axis_state == idle && _axes[1].heartbeat.axis_state == idle;
+	diagnostics(stamp, _session == ron::Session::Recover && both_idle && session_disarmed()
+		    && !_parameter_update_sub.updated());
 	update_odometry();
 
 	if (stamp - _last_feedback >= CommandPeriodUs) {
@@ -888,11 +907,11 @@ watchdog timeout; CANSimple 0.5.6 cannot read or configure that value.
 
 Normal stop and PX4 failsafe behavior sends zero followed by AXIS_STATE_IDLE.
 Communication or health failures latch until PX4 is disarmed. Balance builds require explicit
-start bench-right or bench-left for a one-shot actuator test.
+start recover confirm for an explicit idle-only clear, or bench-right or bench-left for a one-shot actuator test.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
 #ifdef RON_UNIFIED
-	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | sim [fast-dma] | shadow | hardware confirm | bench-right confirm | bench-left confirm");
+	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | recover confirm | sim [fast-dma] | shadow | hardware confirm | bench-right confirm | bench-left confirm");
 #else
 	PRINT_MODULE_USAGE_COMMAND("start");
 #endif

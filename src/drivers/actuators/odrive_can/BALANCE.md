@@ -259,7 +259,9 @@ target/debug/ron-link "$LINK" clear-errors --both-idle
 Only use on a trusted isolated link. The tool requires a recent disarmed
 heartbeat. PX4 independently checks commander state, inhibits, two fresh
 idle heartbeats, an existing error, matching nodes and the latest report
-timestamp. It issues one write per node, with no automatic retries.
+timestamp. On the unified build, use the dedicated recovery session in UNIFIED.md.
+It issues one board-wide write. The legacy dedicated build issues one
+write per node. Neither automatically retries.
 Result 1 means submitted, 2 means both idle heartbeats subsequently read
 healthy, 3 refused, 4 write failure and 5 unconfirmed. A timeout or partial
 write leaves the state uncertain. Verify both drives before any further

@@ -60,7 +60,7 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 }
 struct ODriveCAN {
 	ron::Session _session{ron::Session::Hardware};
-	bool _revoked{};
+	bool _revoked{}, _clear_window{};
 	uint8_t configured_node(unsigned n) const { return n; }
 	unsigned _rx_frame_count{};
 	static constexpr unsigned AxisCount = 2;
@@ -76,7 +76,7 @@ struct ODriveCAN {
 	struct { bool updated() const {return false;} } _parameter_update_sub;
 	uint64_t _last_feedback{}, _last_idle_command{};
 	static constexpr uint64_t CommandPeriodUs = 20000;
-	void diagnostics(uint64_t, bool clear_allowed) {assert(!clear_allowed);}
+	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (_session == ron::Session::Recover));}
 	void update_odometry() {}
 	unsigned published{};
 	void publish_feedback(uint64_t) { ++published; }
@@ -142,7 +142,7 @@ int main() {
 	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
 	driver.close_can();
 	assert(writes == 6 && opens == 3 && closes == 3);
-	for (auto session : {ron::Session::Monitor, ron::Session::Query}) {
+	for (auto session : {ron::Session::Monitor, ron::Session::Query, ron::Session::Recover}) {
 		driver._session = session;
 		assert(driver.open_can() && last_access == O_RDWR);
 		const auto before = writes;
@@ -173,14 +173,22 @@ int main() {
 		for (unsigned id = 0; id < 2048; ++id) {
 			for (bool rtr : {false, true}) {
 				const unsigned cmd = id & 31;
-				const bool allowed = session == ron::Session::Query && rtr && id < 64
+				const bool allowed = session != ron::Session::Monitor && rtr && id < 64
 					&& (cmd == 3 || cmd == 4 || cmd == 0x1d);
 				assert(driver.transmit({uint16_t(id), 8, {}, rtr}) == allowed);
-				const bool voltage = session == ron::Session::Query && rtr && id < 64 && cmd == 0x17;
+				const bool voltage = session != ron::Session::Monitor && rtr && id < 64 && cmd == 0x17;
 				assert(driver.transmit({uint16_t(id), 4, {}, rtr}) == voltage);
 			}
 		}
-		assert(writes == before + (session == ron::Session::Query ? 8 : 0));
+		assert(writes == before + (session != ron::Session::Monitor ? 8 : 0));
+		for (unsigned id = 0; id < 2048; ++id) {
+			assert(!driver.transmit({uint16_t(id), 0, {}, false}));
+			driver._clear_window = true;
+			const bool clear = session == ron::Session::Recover && id == 0x18;
+			assert(driver.transmit({uint16_t(id), 0, {}, false}) == clear);
+			assert(!driver.transmit({uint16_t(id), 0, {}, true}));
+			driver._clear_window = false;
+		}
 		driver.disarmed = false;
 		driver.monitor();
 		assert(driver._revoked && driver._fd < 0);

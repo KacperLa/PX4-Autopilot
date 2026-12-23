@@ -118,8 +118,13 @@ impl Report {
         let side = usize::from(p[110]);
         let nodes = [p[111], p[112]];
         let stamp = u64_at(4);
-        let ready =
-            p[119] == 128 && p[118] == 0 && nodes[0] < 63 && nodes[1] < 63 && nodes[0] != nodes[1];
+        // Dedicated recovery reports FaultLatched (3) until both axes confirm idle.
+        let ready = matches!((p[119], p[118]), (128, 0) | (131, 3))
+            && valid & 8 != 0
+            && p[113] == 1
+            && nodes[0] < 63
+            && nodes[1] < 63
+            && nodes[0] != nodes[1];
         let history = |n, table| decode(u64::from(u32_at(n)), table);
         let last_detail = |mask, raw, table| {
             if raw == 0 && (p[114] >> 4) & mask != 0 {
@@ -192,9 +197,49 @@ impl Report {
     }
 }
 
+/// Fail closed if a pre-clear diagnostic record cannot be persisted.
+pub fn archive(right: &Report, left: &Report) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let dir =
+        std::path::PathBuf::from(std::env::var("HOME")?).join(".local/state/ron-px4/recovery");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!(
+        "{}.csv",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    writeln!(file, "{HEADER}\n{}\n{}", right.csv, left.csv)?;
+    file.sync_all()?;
+    eprintln!("Saved pre-clear diagnostics to {}", path.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_requires_explicit_readiness_and_idle() {
+        let mut p = [0u8; 120];
+        p[..4].copy_from_slice(b"ROD1");
+        p[4] = 22;
+        p[112] = 1;
+        p[113] = 1;
+        p[115] = 8;
+        p[118] = 3;
+        p[119] = 131;
+        assert!(Report::parse(&p).unwrap().clear(1).is_ok());
+        for (offset, value) in [(113, 8), (115, 0), (118, 1), (119, 3), (119, 130), (112, 0)] {
+            let mut bad = p;
+            bad[offset] = value;
+            assert!(Report::parse(&bad).unwrap().clear(1).is_err());
+        }
+    }
     #[test]
     fn errors() {
         assert_eq!(

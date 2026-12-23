@@ -434,28 +434,69 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
 #ifdef RON_UNIFIED
-	const bool query_allowed = ron::can_write(_session) || _session == ron::Session::Query;
+	const bool recovery = _session == ron::Session::Recover;
+	const bool query_allowed = ron::can_write(_session) || _session == ron::Session::Query || recovery;
 #else
+	const bool recovery = false;
 	const bool query_allowed = true;
 #endif
 	const bool ready = query_allowed && safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
 			   && ron::fresh(now, _axes[0].heartbeat_timestamp, hb_timeout * 1000)
 			   && ron::fresh(now, _axes[1].heartbeat_timestamp, hb_timeout * 1000);
 	const bool healthy = _axes[0].heartbeat.healthy() && _axes[1].heartbeat.healthy();
-	_clear.confirm(now, ready, healthy, _axes[0].heartbeat_timestamp, _axes[1].heartbeat_timestamp);
+	// Never accept a clean heartbeat hiding a fault earlier in the same batch.
+	const bool trip = recovery && (_detail[0].trip || _detail[1].trip);
+
+	if (recovery) {
+		_detail[0].trip = _detail[1].trip = false;
+		const bool seen_both = _axes[0].heartbeat_timestamp && _axes[1].heartbeat_timestamp;
+
+		if (trip || !healthy || (!ready && (_clear.sent || seen_both))) {
+			_state = DriverState::FaultLatched;
+			_fault_id = 3;
+			strncpy(_fault_reason, "drive fault or missing idle confirmation", sizeof(_fault_reason));
+			if (_clear.result == 2 || (_clear.result == 1 && trip)) { _clear.result = 5; }
+		}
+	}
+
+	_clear.confirm(now, ready, healthy && !trip, _axes[0].heartbeat_timestamp, _axes[1].heartbeat_timestamp);
+
+	if (recovery && _clear.result == 2) {
+		_state = DriverState::Disarmed;
+		_fault_id = 0;
+		strncpy(_fault_reason, "none", sizeof(_fault_reason));
+	}
+
+	// Match the operator's observed incident. A changed fault needs a new decision.
+	bool same_incident = true;
+	if (recovery) {
+		for (unsigned i = 0; i < AxisCount; ++i) {
+			same_incident &= _diag.errors[i] == _detail[i].count
+					 && _diag.axis_error[i] == _axes[i].heartbeat.axis_error
+					 && _diag.flags[i] == ron::error_flags(_axes[i].heartbeat);
+		}
+	}
+	const bool eligible = ready && !healthy && (!recovery || !_clear.sent);
 	ron_drive_clear_s request{};
 
-	if (_clear_sub.update(&request)
-	    && _clear.accept(request, now, _diag.timestamp, ready && !healthy && _diag.clear_ready, right, left)) {
-		// Legacy clear is board-wide. Address each configured node once, never retry.
-		if (!transmit_both(Frame{make_id(right, Command::ClearErrors), 0, {}},
-				   Frame{make_id(left, Command::ClearErrors), 0, {}})) {
+	if (_clear_sub.update(&request) && (!recovery || !_clear.sent)
+	    && _clear.accept(request, now, _diag.timestamp, eligible && same_incident && _diag.clear_ready, right, left)) {
+		// Ron has one dual-axis board. A second clear could erase a new incident.
+		const Frame clear{make_id(right, Command::ClearErrors), 0, {}};
+#ifdef RON_UNIFIED
+		_clear_window = recovery;
+		const bool written = recovery && transmit(clear);
+		_clear_window = false;
+#else
+		const bool written = transmit_both(clear, Frame{make_id(left, Command::ClearErrors), 0, {}});
+#endif
+		if (!written) {
 			_clear.result = 4;
 		}
 
 		_clear.sent = hrt_absolute_time();
 
-	} else if (query_allowed && _state == DriverState::Disarmed && valid_nodes && now - _last_detail_request >= 50000
+	} else if (query_allowed && (recovery ? ready : _state == DriverState::Disarmed) && valid_nodes && now - _last_detail_request >= 50000
 		   && _axes[0].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && _axes[1].heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle)
 		   && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
@@ -483,7 +524,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	_diag.timestamp = now;
 	_diag.clear_result = _clear.result;
 	_diag.clear_echo = _clear.echo;
-	_diag.clear_ready = ready && !healthy && _clear.result != 1;
+	_diag.clear_ready = eligible && _clear.result != 1 && (!recovery || !_clear.sent);
 	_diag.fault = _fault_id;
 	_diag.driver_state = static_cast<uint8_t>(_state);
 	_diag.rx_frames = _rx_frame_count;

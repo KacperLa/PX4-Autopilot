@@ -111,6 +111,7 @@ private:
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
+	bool _clear_window{}; // Only during the guarded board-wide clear.
 	bool _fast_dma{};
 	ron::SimulationPoll _poll{};
 	bool session_disarmed();

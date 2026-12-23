@@ -165,6 +165,7 @@ fn main() -> Result<()> {
     }
     let clearing = action == "clear-errors";
     let mut clear_echo = None;
+    let mut before_clear: [Option<drive::Report>; 2] = [None, None];
     let mut last_drive = [0u64; 2];
     let mut disarmed = None;
     let mut sent = false;
@@ -284,8 +285,22 @@ fn main() -> Result<()> {
                             }
                         }
                     } else if disarmed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-                        link.send(&header, &r.clear(id)?)?;
-                        clear_echo = Some(r.stamp);
+                        if !r.ready {
+                            before_clear = [None, None];
+                            continue;
+                        }
+                        let side = r.side;
+                        before_clear[side] = Some(r);
+                        if let [Some(right), Some(left)] = &before_clear {
+                            ensure!(right.nodes == left.nodes, "drive mapping changed");
+                            if right.stamp.abs_diff(left.stamp) > 300_000 {
+                                continue;
+                            }
+                            let latest = if side == 0 { right } else { left };
+                            drive::archive(right, left)?;
+                            link.send(&header, &latest.clear(id)?)?;
+                            clear_echo = Some(latest.stamp);
+                        }
                     }
                 }
             }
