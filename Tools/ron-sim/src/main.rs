@@ -9,6 +9,23 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+};
+fn node_socket() -> Result<Option<UnixStream>> {
+    let Some(path) = env::var_os("RON_PX4_SOCKET") else {
+        return Ok(None);
+    };
+    let s = UnixStream::connect(path)?;
+    s.set_read_timeout(Some(Duration::from_millis(100)))?;
+    s.set_write_timeout(Some(Duration::from_millis(12)))?;
+    Ok(Some(s))
+}
+enum Transport {
+    Serial(Link),
+    Node(UnixStream),
+}
 mod benchmark;
 mod scenarios;
 mod scheduling;
@@ -56,12 +73,50 @@ struct Board {
     loads: mpsc::Receiver<u16>,
     quiet: bool,
     timed: bool,
-    link: Link,
+    link: Transport,
     seq: u8,
     rx: mpsc::Receiver<Arrival>,
 }
 impl Board {
     fn open(timed: bool, policy: scheduling::Scheduling) -> Result<Self> {
+        if let Some(socket) = node_socket()? {
+            ensure!(
+                !timed && env::var("RON_HIL_QUIET").as_deref() != Ok("1"),
+                "node transport supports standard simulation records only"
+            );
+            let (_, loads) = mpsc::sync_channel(1);
+            let (tx, rx) = mpsc::sync_channel(8);
+            let mut reader = socket.try_clone()?;
+            reader.set_read_timeout(None)?;
+            thread::Builder::new()
+                .name("node-rx".into())
+                .spawn(move || {
+                    let mut bytes = [0u8; 40];
+                    while reader.read_exact(&mut bytes).is_ok() && bytes.starts_with(b"RHO1") {
+                        // Same all-scalar ABI as the serial path.
+                        let reply = unsafe { bytes.as_ptr().cast::<Reply>().read_unaligned() };
+                        if tx
+                            .try_send(Arrival {
+                                reply,
+                                at: Instant::now(),
+                                profile: [0; 5],
+                                background: None,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })?;
+            return Ok(Self {
+                link: Transport::Node(socket),
+                loads,
+                rx,
+                seq: 0,
+                timed: false,
+                quiet: false,
+            });
+        }
         let setting = env::var_os("RON_HIL_BAUD");
         let baud = hil_baud(setting.as_ref().map(|v| v.to_str().unwrap_or("")))?;
         let mut link = serialport::new("/dev/ttyTHS3", baud)
@@ -140,7 +195,7 @@ impl Board {
         started.recv_timeout(Duration::from_secs(2))??;
         Ok(Self {
             loads,
-            link,
+            link: Transport::Serial(link),
             rx,
             seq: 0,
             timed,
@@ -149,8 +204,15 @@ impl Board {
     }
     fn send(&mut self, s: &Sample) -> Result<()> {
         let t = request_packet(s, self.timed, self.quiet);
+        let link = match &mut self.link {
+            Transport::Node(s) => {
+                s.write_all(&t.payload[..52])?;
+                return Ok(());
+            }
+            Transport::Serial(link) => link,
+        };
         mavlink::write_v2_msg(
-            &mut self.link,
+            link,
             MavHeader {
                 system_id: 254,
                 component_id: 191,
@@ -207,6 +269,10 @@ fn main() -> Result<()> {
     } else {
         Default::default()
     };
+    ensure!(
+        bench.is_none() || env::var_os("RON_PX4_SOCKET").is_none(),
+        "raw profiling requires the direct serial client"
+    );
     let mut board = if mode == "hil" {
         Some(Board::open(
             env::var("RON_HIL_TIMING").as_deref() == Ok("1"),

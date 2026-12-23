@@ -209,3 +209,13 @@ DriveDetail heartbeat processing, feedback age helper and Rust controller.
 The simulation latch is independent of the hardware driver's state machine.
 The host driver harness separately tests actual drive and zero/idle methods
 against failed CAN writes. Neither proves physical delivery or idle.
+
+## Standalone PX4 node
+
+Set `RON_PX4_SOCKET` to the private Unix stream socket of the Ron CTL
+ron-px4 HIL process before starting `hil` or `hil-suite`. The node owns
+the serial connection and publishes telemetry and trigger maps for the
+recorder. When the variable is set, connection failure stops the client.
+No serial fallback is attempted. The timed and quiet profiling extensions
+remain direct-only. Unset the variable only for legacy direct use with
+the standalone node stopped. Never run both UART clients together.

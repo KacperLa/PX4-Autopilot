@@ -13,12 +13,38 @@ unsafe extern "C" {
     fn slick(side: i32);
 }
 
-struct Wire {
+enum Wire {
+    Direct(Box<Direct>),
+    Node(UnixStream),
+}
+impl Wire {
+    fn open() -> Result<Self> {
+        match node_socket()? {
+            Some(s) => Ok(Self::Node(s)),
+            None => Ok(Self::Direct(Box::new(Direct::open()?))),
+        }
+    }
+    fn exchange(&mut self, t: TUNNEL_DATA) -> Result<TUNNEL_DATA> {
+        match self {
+            Self::Direct(d) => d.exchange(t),
+            Self::Node(s) => {
+                s.write_all(&t.payload[..92])?;
+                let mut p = TUNNEL_DATA {
+                    payload_length: 56,
+                    ..Default::default()
+                };
+                s.read_exact(&mut p.payload[..56])?;
+                Ok(p)
+            }
+        }
+    }
+}
+struct Direct {
     read: PeekReader<Link>,
     write: Link,
     seq: u8,
 }
-impl Wire {
+impl Direct {
     fn open() -> Result<Self> {
         let baud = hil_baud(env::var("RON_HIL_BAUD").ok().as_deref())?;
         let write = serialport::new("/dev/ttyTHS3", baud)
