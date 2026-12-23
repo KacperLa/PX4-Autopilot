@@ -6,6 +6,35 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MUJOCO_DIR");
     let dir = env::var("MUJOCO_DIR").expect("Set MUJOCO_DIR");
     let out = env::var("OUT_DIR").unwrap();
+    let driver = "../../src/drivers/actuators/odrive_can";
+    for file in [
+        "VirtualDrive.hpp",
+        "CANSimple.hpp",
+        "DriveDiagnostics.hpp",
+        "BalanceGate.hpp",
+    ] {
+        println!("cargo:rerun-if-changed={driver}/{file}");
+    }
+    println!("cargo:rerun-if-changed=virtual.cpp");
+    assert!(
+        Command::new("c++")
+            .args([
+                "-std=c++17",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Werror",
+                "-I",
+                driver,
+                "-c",
+                "virtual.cpp",
+                "-o",
+                &format!("{out}/virtual.o")
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(
         Command::new("cc")
             .args([
@@ -28,6 +57,7 @@ fn main() {
             .args([
                 "crs",
                 &format!("{out}/libplant.a"),
+                &format!("{out}/virtual.o"),
                 &format!("{out}/plant.o")
             ])
             .status()

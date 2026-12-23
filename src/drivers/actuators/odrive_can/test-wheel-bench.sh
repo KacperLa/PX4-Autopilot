@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat >"$work/bench.cpp" <<'CPP'
+#define PX4_ERR(...) ((void)0)
+#define PX4_INFO(...) ((void)0)
 #include "Session.hpp"
 #include "BalanceCg.hpp"
 #include "WheelJournal.hpp"
@@ -61,9 +63,16 @@ struct ODriveCAN {
 	static constexpr uint64_t IdleRepeatUs=100000;
 	int _fd{1};
 	std::vector<Frame> tx;
-	bool fail{};
+	bool fail{},offline{};
+	int drop{-1},attempts{};
+	uint64_t _last_control_update{};
+	static constexpr uint64_t ClosedLoopEntryTimeoutUs=1000000;
+	uint8_t _fault_id{};
+	char _fault_reason[96]{};
+	bool drive(uint64_t,float,float);
+	bool axes_closed_loop(uint64_t) const;
 	bool transmit(const Frame &f) {
-		if (fail) {fail=false;return false;}
+		if (attempts++==drop || offline || fail) {fail=false;return false;}
 		tx.push_back(f);return true;
 	}
 	bool transmit_both(const Frame&,const Frame&);
@@ -73,7 +82,7 @@ struct ODriveCAN {
 	bool axes_ready(uint64_t) const;
 	float slew(unsigned,float,float,uint64_t);
 	uint8_t configured_node(unsigned) const;
-	void enter_fault(const char *,uint8_t) {send_zero_and_idle();_state=DriverState::FaultLatched;}
+	void enter_fault(const char *,uint8_t=1);
 	void bench(uint64_t,bool,bool,uint64_t);
 	void refresh() {for(auto &a:_axes) a.encoder_timestamp=a.heartbeat_timestamp=clock_us;}
 	void command(unsigned motor) {_test_sub.data.push_back({clock_us,101+motor,1.f,1,100});}
@@ -88,10 +97,54 @@ struct ODriveCAN {
 	static Command command_type(const Frame &f) {return odrive_can::command(f.id);}
 };
 CPP
-sed -n -E '/^(bool|float|uint8_t) ODriveCAN::(transmit_both|send_zero_and_idle|send_setpoints|configuration_valid|axes_ready|slew|configured_node)\(/,/^}/p' ODriveCAN.cpp >>"$work/bench.cpp"
+sed -n -E '/^(void|bool|float|uint8_t) ODriveCAN::(drive|enter_fault|axes_closed_loop|transmit_both|send_zero_and_idle|send_setpoints|configuration_valid|axes_ready|slew|configured_node)\(/,/^}/p' ODriveCAN.cpp >>"$work/bench.cpp"
 sed -n '/^void ODriveCAN::bench(/,/^}/p' Balance.cpp >>"$work/bench.cpp"
 cat >>"$work/bench.cpp" <<'CPP'
 int main() {
+	// Real torque path, fake transport. Fail each write separately or lose the bus.
+	for (int fault=0; fault<8; ++fault) {
+		ODriveCAN d;
+		clock_us=1000000;
+		d._session=ron::Session::Hardware;
+		d._state=ODriveCAN::DriverState::Active;
+		d._param_control_mode.v=1;
+		d._param_max_torque.v=8;
+		d._param_torque_slew.v=250;
+		d._last_control_update=clock_us;
+		for (auto &a:d._axes) a.heartbeat.axis_state=8;
+		d.refresh();
+		d.drive(clock_us,1.f,-1.f);
+		assert(d.tx.size()==2 && d._state==ODriveCAN::DriverState::Active);
+		d.tx.clear(); d.attempts=0;
+		if (fault<2) d.drop=fault;
+		else if (fault==2) d.offline=true;
+		else if (fault==3) d._last_control_update-=100001;
+		else {
+			auto &a=d._axes[fault%2];
+			Frame hb{make_id(fault%2,Command::Heartbeat),8,{}};
+			hb.data[4]=fault<6 ? 8 : 1;
+			hb.data[0]=fault<6 ? 64 : 0;
+			assert(parse_heartbeat(hb,a.heartbeat));
+		}
+		d.drive(clock_us,1.f,-1.f);
+		assert(d._state==ODriveCAN::DriverState::FaultLatched);
+		assert(d.attempts==(fault<3?6:4));
+		if (d.offline) { assert(d.tx.empty()); }
+		else {
+			assert(d.tx.size()==(fault<2?5u:4u));
+			if (fault<2) assert(node_id(d.tx[0].id)==1-fault);
+			for(unsigned i=0;i<2;i++) {
+				const auto &z=d.tx[d.tx.size()-4+i], &idle=d.tx[d.tx.size()-2+i];
+				assert(node_id(z.id)==i && command(z.id)==Command::SetInputTorque && get_le<float>(z.data)==0);
+				assert(node_id(idle.id)==i && command(idle.id)==Command::SetAxisRequestedState && idle.data[0]==1);
+			}
+		}
+		d.offline=false;d.drop=-1;d.tx.clear();d.refresh();
+		d._last_control_update=clock_us;
+		for(auto &a:d._axes){a.heartbeat.axis_state=8;a.heartbeat.axis_error=0;}
+		d.drive(clock_us,1.f,-1.f);
+		assert(d.tx.empty() && d._state==ODriveCAN::DriverState::FaultLatched);
+	}
 	for(unsigned wheel:{0u,1u}) {
 		ODriveCAN d;
 		clock_us=1000000;
@@ -145,5 +198,5 @@ int main() {
 	}
 }
 CPP
-g++ -std=c++17 -DRON_UNIFIED -Wall -Wextra -Werror -I. "$work/bench.cpp" "$1" -o "$work/test"
+g++ -std=c++17 -DRON_UNIFIED -DRON_BALANCE -Wall -Wextra -Werror -I. "$work/bench.cpp" "$1" -o "$work/test"
 "$work/test"

@@ -117,6 +117,41 @@ pub unsafe extern "C" fn ron_hil_step(state: &mut Loop, input: &Sample, output: 
     *output = state.update(input);
 }
 
+// Advisory bits only in the virtual CAN reply. No effect on torque, trip or
+// physical control. Thresholds are experimental for Ron's simulation fixture.
+/// # Safety
+/// Caller owns three zeroed dwell counters and aligned sample/reply storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ron_advisory(dwell: &mut [u32; 3], s: &Sample, r: &Reply) -> u32 {
+    let mut bits = 0;
+    // Raw left encoder sign is reversed. Check rolling kinematics separately
+    // from yaw tracking: a pivot around a blocked wheel can satisfy kinematics.
+    let expected = -(s.right + s.left) * (core::f32::consts::TAU * 0.1651 / 0.4);
+    let blocked = |this: f32, other: f32, effort: f32| {
+        s.yaw.abs() < 0.15
+            && (s.yaw_rate - s.yaw).abs() > 0.45
+            && this.abs() < 0.025
+            && other.abs() > 0.12
+            && effort.abs() > 0.15
+    };
+    let tests = [
+        blocked(s.right, s.left, r.right),
+        blocked(s.left, s.right, r.left),
+        (s.yaw_rate - expected).abs() > 0.45,
+    ];
+    for (i, count) in dwell.iter_mut().enumerate() {
+        *count = if s.seq != 0 && r.trip == 0 && tests[i] {
+            count.saturating_add(1)
+        } else {
+            0
+        };
+        if *count >= 25 {
+            bits |= 1 << (8 + i);
+        }
+    }
+    bits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

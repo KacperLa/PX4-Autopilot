@@ -173,3 +173,39 @@ Change one setting per comparison. Repeat baseline runs between variants.
 
 The faster DMA and quiet options need a firmware update from 5556d96622.
 The Jetson scheduling options and benchmark work with that revision.
+
+## Virtual ODrive regression and exploratory cases
+
+With the model and MuJoCo environment above, run `cargo run --locked --release -- suite fault-right`
+for one offline case or omit the case name for all cases. See CASES in
+src/scenarios.rs. The full suite returns failure for unmet expectations,
+including the two known trapped-wheel advisory misses. Keep those visible.
+A physical fall after torque cutoff is expected. Assertions check the first
+trip step, both torque outputs and retained evidence through healthy feedback.
+The four path cases check motion and stopping with simulation-specific speed
+feed-forward. Circle and square also check intermediate waypoints.
+
+The independent nominal MuJoCo state has its own controller, matching command
+trajectory and nominal arm compensation. It has no injected disturbances.
+Yaw-rate deviation is a comparison metric only. A joint brake models a seized
+wheel. A horizontal spring and damper constrain a trapped wheel center while
+allowing wheel rotation. Neither implies an ODrive error. The experimental
+advisory flags sustained unexpected pivots during near-straight commands
+and separately flags yaw/encoder disagreement. It never controls torque.
+
+The optional hil-suite transport requires the new unified firmware and an
+explicit disarmed simulation session with motor power isolated. It uses
+lockstep simulation time and reports late steps. It does not establish
+real-time performance. The current installed firmware predates this protocol.
+RVC1 carries the simulation sample and four fixed eight-byte CANSimple frames
+with little-endian IDs, ordered by right then left, heartbeat then encoder.
+ID 65535 marks a missing frame. RVO1 appends two cause masks and two raw
+axis errors, right first. Mask bits 0 through 4 indicate drive error, missing
+heartbeat, missing encoder, closed-loop exit and invalid data. Sequence zero
+begins an independent simulated episode. Do not use this to recover hardware.
+
+Both transports use the same C++ virtual adapter, CANSimple decoding,
+DriveDetail heartbeat processing, feedback age helper and Rust controller.
+The simulation latch is independent of the hardware driver's state machine.
+The host driver harness separately tests actual drive and zero/idle methods
+against failed CAN writes. Neither proves physical delivery or idle.

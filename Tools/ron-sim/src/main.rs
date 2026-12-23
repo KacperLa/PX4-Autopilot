@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod benchmark;
+mod scenarios;
 mod scheduling;
 mod view;
 unsafe extern "C" {
@@ -188,6 +189,12 @@ fn request_packet(s: &Sample, timed: bool, quiet: bool) -> TUNNEL_DATA {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("suite" | "hil-suite")
+    ) {
+        return scenarios::run(&args);
+    }
     let (mode, mut bench) = match args.as_slice() {
         [mode] if matches!(mode.as_str(), "local" | "hil" | "check") => (mode.as_str(), None),
         [mode, n] if mode == "hil-bench" => ("hil", Some(benchmark::Benchmark::new(n.parse()?)?)),

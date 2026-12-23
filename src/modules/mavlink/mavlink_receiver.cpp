@@ -2476,11 +2476,13 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 	const bool timed = mavlink_tunnel.payload_length == 53 && mavlink_tunnel.payload[52] == 1;
 
 	bool quiet = false;
+	bool bus = false;
 #ifdef RON_UNIFIED
+	bus = mavlink_tunnel.payload_length == 92 && memcmp(mavlink_tunnel.payload, "RVC1", 4) == 0;
 	quiet = memcmp(mavlink_tunnel.payload, "RHQ1", 4) == 0;
 #endif
-	if (mavlink_tunnel.payload_type == 0 && (mavlink_tunnel.payload_length == 52 || timed)
-	    && (quiet || memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0)) {
+	if (mavlink_tunnel.payload_type == 0 && (bus || ((mavlink_tunnel.payload_length == 52 || timed)
+	    && (quiet || memcmp(mavlink_tunnel.payload, "RHI1", 4) == 0)))) {
 		if (msg->magic == MAVLINK_STX && msg->sysid == 254 && msg->compid == 191
 		    && tunnel_target_system == mavlink_system.sysid && mavlink_tunnel.target_component == mavlink_system.compid
 		    && _mavlink.get_protocol() == Protocol::SERIAL && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
@@ -2490,6 +2492,18 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 #ifdef RON_UNIFIED
 			const uint32_t generation = ron_sim_generation();
 			if (!_ron_epoch.accept(generation, hrt_absolute_time(), input[1] == 0)) { return; }
+			if (input[1] == 0) { _ron_bus_mode = bus; }
+			if (bus != _ron_bus_mode) { return; }
+			if (bus) {
+				_ron_virtual.step(_ron_sim_state, mavlink_tunnel.payload);
+				if (generation != ron_sim_generation()) { return; }
+				memset(mavlink_tunnel.payload + 56, 0, sizeof(mavlink_tunnel.payload) - 56);
+				mavlink_tunnel.payload_length = 56;
+				mavlink_tunnel.target_system = msg->sysid;
+				mavlink_tunnel.target_component = msg->compid;
+				mavlink_msg_send_struct_target(_mavlink.get_channel(), TUNNEL, &mavlink_tunnel, msg->sysid);
+				return;
+			}
 			if (quiet) {
 				memcpy(input, "RHI1", 4);
 				_mavlink.request_ron_quiet(generation);

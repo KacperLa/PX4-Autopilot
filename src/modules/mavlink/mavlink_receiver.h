@@ -97,6 +97,7 @@
 #include <uORB/topics/manual_control_setpoint.h>
 #ifdef RON_UNIFIED
 #include <drivers/actuators/odrive_can/Session.hpp>
+#include <drivers/actuators/odrive_can/VirtualDrive.hpp>
 #endif
 #include <uORB/topics/ron_balance_cg.h>
 #include <uORB/topics/ron_drive_clear.h>
@@ -185,6 +186,8 @@ private:
 	uint32_t _ron_previous_send_us{UINT32_MAX};
 #ifdef RON_UNIFIED
 	ron::SimulationEpoch _ron_epoch{};
+	ron::VirtualDrive _ron_virtual{};
+	bool _ron_bus_mode{};
 #endif
 #endif
 	static void *start_trampoline(void *context);
