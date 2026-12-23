@@ -11,6 +11,18 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof(float) == 4, "
 constexpr uint8_t Companion = 191;
 constexpr unsigned StatusLength = 72;
 
+constexpr unsigned WheelsLength = 28;
+
+// Right then left, unwrapped radians and radians/sec, positive forward.
+template<class Wheels>
+void encode_wheels(const Wheels &w, uint8_t *p)
+{
+	memcpy(p, "RWH1", 4);
+	memcpy(p + 4, &w.timestamp, 8);
+	memcpy(p + 12, w.wheel_angle, 8);
+	memcpy(p + 20, w.wheel_speed, 8);
+}
+
 inline bool addressed(bool telem1, unsigned system, unsigned component, unsigned source_system,
 		      unsigned source_component, unsigned target_system, unsigned target_component)
 {

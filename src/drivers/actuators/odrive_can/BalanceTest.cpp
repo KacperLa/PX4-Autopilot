@@ -550,3 +550,19 @@ TEST(Session, RequiresExplicitSimulationResetAfterLossOrRestart)
 	EXPECT_FALSE(e.accept(0, now + 125000, false));
 	EXPECT_FALSE(e.accept(2, now + 129000, false));
 }
+
+TEST(BalanceWire, UnwrappedWheelTelemetry)
+{
+	struct {
+		uint64_t timestamp;
+		float wheel_angle[4], wheel_speed[4];
+	} sample{123456789, {10.f, -20.f}, {1.f, -2.f}};
+	uint8_t bytes[ron::WheelsLength]{};
+	ron::encode_wheels(sample, bytes);
+	EXPECT_EQ(memcmp(bytes, "RWH1", 4), 0);
+	EXPECT_EQ(odrive_can::get_le<uint64_t>(bytes + 4), sample.timestamp);
+	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 12), 10.f);
+	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 16), -20.f);
+	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 20), 1.f);
+	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 24), -2.f);
+}

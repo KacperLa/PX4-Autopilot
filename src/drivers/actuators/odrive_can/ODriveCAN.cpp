@@ -575,11 +575,17 @@ void ODriveCAN::publish_feedback(hrt_abstime now)
 	wheel_encoders_s feedback{};
 
 	for (unsigned i = 0; i < AxisCount; ++i) {
-		feedback.wheel_angle[i] = _axes[i].encoder.position_turns * M_TWOPI_F;
-		feedback.wheel_speed[i] = _axes[i].encoder.velocity_turns_s * M_TWOPI_F;
+		int sign = 1;
+#ifdef RON_BALANCE
+		sign = i == 0 ? _param_right_sign.get() : _param_left_sign.get();
+		if (sign != 1 && sign != -1) { return; }
+#endif
+		feedback.wheel_angle[i] = _axes[i].encoder.position_turns * M_TWOPI_F * sign;
+		feedback.wheel_speed[i] = _axes[i].encoder.velocity_turns_s * M_TWOPI_F * sign;
 	}
 
-	feedback.timestamp = now;
+	// Use the older measurement so repeated publications cannot hide a stalled wheel feed.
+	feedback.timestamp = math::min(_axes[0].encoder_timestamp, _axes[1].encoder_timestamp);
 	_wheel_encoders_pub.publish(feedback);
 }
 
