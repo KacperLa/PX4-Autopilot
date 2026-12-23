@@ -105,6 +105,8 @@ private:
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
+	bool _fast_dma{};
+	ron::SimulationPoll _poll{};
 	bool session_disarmed();
 #endif
 	void balance();

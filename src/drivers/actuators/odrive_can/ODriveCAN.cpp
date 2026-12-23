@@ -47,6 +47,7 @@ using namespace time_literals;
 #ifdef RON_UNIFIED
 // Single writer on the ODrive work queue, read by the MAVLink receiver.
 // Only a generation token crosses the boundary. No live driver pointer.
+extern "C" void ron_sim_dma_fast(bool fast);
 static uint32_t sim_generation;
 static uint32_t next_generation;
 extern "C" uint32_t ron_sim_generation()
@@ -76,6 +77,7 @@ ODriveCAN::~ODriveCAN()
 {
 #ifdef RON_UNIFIED
 	__atomic_store_n(&sim_generation, 0u, __ATOMIC_RELEASE);
+	_poll.update(false, _session, true, ron_sim_dma_fast);
 #endif
 	_mixing_output.unregister();
 	send_zero_and_idle();
@@ -628,6 +630,7 @@ void ODriveCAN::Run()
 #ifdef RON_UNIFIED
 	if (_session == ron::Session::Sim) {
 		if (!session_disarmed()) { _revoked = true; }
+		_poll.update(_fast_dma, _session, _revoked, ron_sim_dma_fast);
 		__atomic_store_n(&sim_generation, _revoked ? 0u : _generation, __ATOMIC_RELEASE);
 		return;
 	}
@@ -708,7 +711,10 @@ int ODriveCAN::print_status()
 	ModuleBase::print_status();
 #ifdef RON_UNIFIED
 	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), static_cast<int>(_revoked), static_cast<unsigned>(ron_sim_generation()));
-	if (_session == ron::Session::Sim) { return PX4_OK; }
+	if (_session == ron::Session::Sim) {
+		PX4_INFO("serial DMA poll %u us", _fast_dma && !_revoked ? 500u : 1000u);
+		return PX4_OK;
+	}
 #endif
 #ifdef RON_BALANCE
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
@@ -773,6 +779,7 @@ int ODriveCAN::task_spawn(int argc, char *argv[])
 #ifdef RON_BALANCE
 #ifdef RON_UNIFIED
 		instance->_session = session;
+		instance->_fast_dma = ron::fast_sim_requested(argc, argv);
 #endif
 		instance->_bench.motor = motor;
 		instance->_bench.opened = hrt_absolute_time();
@@ -819,7 +826,7 @@ start bench-right or bench-left for a one-shot actuator test.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
 #ifdef RON_UNIFIED
-	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "sim | shadow | hardware confirm | bench-right confirm | bench-left confirm");
+	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "sim [fast-dma] | shadow | hardware confirm | bench-right confirm | bench-left confirm");
 #else
 	PRINT_MODULE_USAGE_COMMAND("start");
 #endif

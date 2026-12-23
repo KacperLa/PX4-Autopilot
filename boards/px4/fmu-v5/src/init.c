@@ -68,6 +68,7 @@
 
 #include <px4_arch/io_timer.h>
 #include <drivers/drv_hrt.h>
+
 #include <drivers/drv_board_led.h>
 #include <systemlib/px4_macros.h>
 #include <px4_platform_common/init.h>
@@ -79,6 +80,21 @@
  * Pre-Processor Definitions
  ****************************************************************************/
 #define _GPIO_PULL_DOWN_INPUT(def) (((def) & (GPIO_PORT_MASK | GPIO_PIN_MASK)) | (GPIO_INPUT|GPIO_PULLDOWN|GPIO_SPEED_2MHz))
+
+#if defined(SERIAL_HAVE_RXDMA)
+static struct hrt_call serial_dma_call;
+
+#ifdef RON_SIM_DMA
+// Single shared board timer. Requeue the same entry under HRT's critical
+// section so an experiment never leaves a second callback installed.
+void ron_sim_dma_fast(bool fast);
+void ron_sim_dma_fast(bool fast)
+{
+	const hrt_abstime period = fast ? 500 : 1000;
+	hrt_call_every(&serial_dma_call, period, period, (hrt_callout)stm32_serial_dma_poll, NULL);
+}
+#endif
+#endif
 
 /* Configuration ************************************************************/
 
@@ -266,7 +282,6 @@ __EXPORT int board_app_initialize(uintptr_t arg)
 
 #if defined(SERIAL_HAVE_RXDMA)
 	// set up the serial DMA polling at 1ms intervals for received bytes that have not triggered a DMA event.
-	static struct hrt_call serial_dma_call;
 	hrt_call_every(&serial_dma_call, 1000, 1000, (hrt_callout)stm32_serial_dma_poll, NULL);
 #endif
 

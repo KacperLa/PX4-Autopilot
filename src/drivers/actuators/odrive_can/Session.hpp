@@ -6,9 +6,27 @@ namespace ron
 {
 enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Right, Left };
 
+inline bool fast_sim_requested(int argc, char *argv[])
+{
+	return argc == 3 && !strcmp(argv[1], "sim") && !strcmp(argv[2], "fast-dma");
+}
+
+// A test option inside the simulation session, never a new authority.
+struct SimulationPoll {
+	bool active{};
+	void update(bool requested, Session session, bool revoked, void (*set_fast)(bool))
+	{
+		const bool next = requested && session == Session::Sim && !revoked;
+		if (active != next) {
+			set_fast(next);
+			active = next;
+		}
+	}
+};
+
 inline Session select_session(int argc, char *argv[])
 {
-	if (argc == 2 && !strcmp(argv[1], "sim")) { return Session::Sim; }
+	if ((argc == 2 && !strcmp(argv[1], "sim")) || fast_sim_requested(argc, argv)) { return Session::Sim; }
 	if (argc == 2 && !strcmp(argv[1], "shadow")) { return Session::Shadow; }
 	if (argc == 3 && !strcmp(argv[2], "confirm")) {
 		if (!strcmp(argv[1], "hardware")) { return Session::Hardware; }

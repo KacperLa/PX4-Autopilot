@@ -471,6 +471,36 @@ TEST(Session, NoImplicitHardwareOrParameterEscalation)
 	}
 }
 
+TEST(Session, FastPollIsExplicitAndRestores)
+{
+	using ron::Session;
+	char start[] = "start", sim[] = "sim", option[] = "fast-dma", hardware[] = "hardware";
+	char *args[] = {start, sim, option};
+	EXPECT_FALSE(ron::fast_sim_requested(2, args));
+	EXPECT_TRUE(ron::fast_sim_requested(3, args));
+	EXPECT_EQ(ron::select_session(3, args), Session::Sim);
+	EXPECT_EQ(ron::select_session(4, args), Session::Off);
+	args[1] = hardware;
+	EXPECT_EQ(ron::select_session(3, args), Session::Off);
+	static int changes;
+	changes = 0;
+	auto apply = [](bool fast) { changes = changes * 10 + (fast ? 1 : 2); };
+	ron::SimulationPoll poll{};
+	for (auto s : {Session::Off, Session::Shadow, Session::Hardware, Session::Left, Session::Right}) {
+		poll.update(true, s, false, apply);
+	}
+	poll.update(false, Session::Sim, false, apply);
+	EXPECT_EQ(changes, 0);
+	poll.update(true, Session::Sim, false, apply);
+	poll.update(true, Session::Sim, false, apply);
+	EXPECT_EQ(changes, 1);
+	poll.update(true, Session::Sim, true, apply);
+	EXPECT_EQ(changes, 12);
+	poll.update(true, Session::Sim, false, apply);
+	poll.update(false, Session::Sim, true, apply);
+	EXPECT_EQ(changes, 1212);
+}
+
 TEST(Session, RequiresCurrentConsistentDisarm)
 {
 	Armed a;

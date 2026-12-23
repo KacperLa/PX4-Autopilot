@@ -48,6 +48,9 @@ add_library(drivers_board
 	toc.c
 )
 add_dependencies(drivers_board nuttx_context)
+if(PX4_BOARD_LABEL STREQUAL "ron")
+    target_compile_definitions(drivers_board PRIVATE RON_SIM_DMA)
+endif()
 
 target_link_libraries(drivers_board
 	PRIVATE
