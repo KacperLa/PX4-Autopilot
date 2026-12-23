@@ -32,9 +32,9 @@ struct Arrival {
 
 fn hil_baud(value: Option<&str>) -> Result<u32> {
     match value {
-        None | Some("921600") => Ok(921600),
+        Some("921600") => Ok(921600),
         Some("1500000") => Ok(1500000),
-        Some("2000000") => Ok(2000000),
+        None | Some("2000000") => Ok(2000000),
         _ => anyhow::bail!("unsupported RON_HIL_BAUD"),
     }
 }
@@ -510,7 +510,8 @@ mod tests {
     use super::*;
     #[test]
     fn baud_is_explicit_and_bounded() {
-        assert_eq!(hil_baud(None).unwrap(), 921600);
+        assert_eq!(hil_baud(None).unwrap(), 2000000);
+        assert_eq!(hil_baud(Some("921600")).unwrap(), 921600);
         assert_eq!(hil_baud(Some("2000000")).unwrap(), 2000000);
         assert_eq!(hil_baud(Some("1500000")).unwrap(), 1500000);
         assert!(hil_baud(Some("0")).is_err());

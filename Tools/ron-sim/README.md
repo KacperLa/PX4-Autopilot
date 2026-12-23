@@ -39,7 +39,13 @@ Build `make px4_fmu-v5_ronhil` at the repository root in the PX4 build environme
 Verify that the ELF has ron_hil_step and no odrive_can_main and that the
 package matches board 50. Use the Ron UART skill for an explicitly authorized
 upload. Keep the original application package and parameters for restoration.
-The application speed is 921600 baud, separate from the bootloader at 115200.
+The application speed is 2000000 baud, separate from the bootloader at 115200.
+Set `RON_HIL_BAUD=921600` for the previous setting or `1500000` for an
+intermediate test. The client rate must match SER_TEL1_BAUD. Changing
+the environment alone never changes the controller configuration.
+The CPU report uses process CPU time as a percentage of one Jetson core.
+Divide px4_permille_sum by px4_samples and then by ten for mean Pixhawk
+CPU percent. Zero samples means the value is unavailable.
 Verify the installed build, stop any other UART client and local-mode server,
 then run `target/release/ron-sim hil` from this directory. The simulator never
 flashes, arms, starts drives, changes parameters or falls back to local control.
