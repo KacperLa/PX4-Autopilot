@@ -893,6 +893,8 @@ int ODriveCAN::print_status()
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		const auto &l = _link[i];
 		PX4_INFO("axis %u health replies %" PRIu32 " retries %" PRIu32 " isolation %s", i, l.replies, l.retries, l.reason());
+		PX4_INFO("axis %u missed/attempted burst %" PRIu32 "/%" PRIu32 " gap %" PRIu32 "/%" PRIu32 " other %" PRIu32 "/%" PRIu32,
+			 i, l.misses[0], l.attempts[0], l.misses[1], l.attempts[1], l.misses[2], l.attempts[2]);
 	}
 #endif
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);

@@ -5,6 +5,8 @@ bash test-can-handle.sh
 bash test-recovery.sh
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+g++ -std=c++17 -Wall -Wextra -Werror DrivePhaseTest.cpp -o "$work/phase"
+"$work/phase"
 rustc --edition 2024 --test -D warnings balance.rs -o "$work/tests"
 "$work/tests"
 rustc --edition 2024 --crate-type lib --emit obj -C panic=abort -O balance.rs -o "$work/controller.o"

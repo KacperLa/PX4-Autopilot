@@ -13,6 +13,22 @@ struct DriveLink {
 	static constexpr uint64_t StartupUs = 200000;
 	static constexpr uint64_t SeparationUs = 12000;
 	static constexpr uint64_t RetryUs = 32000;
+	// Physical diagnostic sessions only. Aim for one driver tick after
+	// draining a burst. RX stamps are software times, not CAN wire times.
+	static constexpr uint64_t LeadUs = 12000;
+	static constexpr uint64_t RetrySlackUs = 12000;
+	enum Phase : uint8_t { Burst, Gap, Other, PhaseCount };
+	uint32_t attempts[PhaseCount]{}, misses[PhaseCount]{};
+	Phase phase{Other};
+	uint64_t first_due{};
+
+	static Phase phase_at(uint64_t now, uint64_t encoder)
+	{
+		if (fresh(now, encoder, 1999)) { return Burst; }
+		if (fresh(now, encoder, 5500)) { return Gap; }
+		return Other;
+	}
+
 	enum class Failure : uint8_t { None, Heartbeat, Encoder, Reply, Stop, UnexpectedState, Write };
 	Failure failure{};
 	uint64_t last_query{}, failed_at{};
@@ -36,9 +52,25 @@ struct DriveLink {
 	uint64_t opened{}, requested{}, answered{}, stopping{};
 	bool isolated{};
 
+	Action query(uint64_t now, uint64_t encoder, bool repeat)
+	{
+		if (repeat) {
+			++misses[phase];
+			++retries;
+		} else {
+			requested = now;
+		}
+		retried = repeat;
+		last_query = now;
+		phase = phase_at(now, encoder);
+		++attempts[phase];
+		return Action::Query;
+	}
+
 	Action fail(uint64_t now, Failure why)
 	{
 		if (!failed_at) {
+			if (why == Failure::Reply) { ++misses[phase]; }
 			failed_at = now;
 			failure = why;
 		}
@@ -83,11 +115,9 @@ struct DriveLink {
 		if (requested && !confirmed(now)) {
 			if (!fresh(now, requested, ReplyUs)) { return fail(now, Failure::Reply); }
 			if (diagnostic && !stopping && idle && slot && !retried
+			    && (phase_at(now, encoder) == Gap || now - requested >= RetryUs + RetrySlackUs)
 			    && now - requested >= RetryUs && now - requested < ReplyUs) {
-				retried = true;
-				++retries;
-				last_query = now;
-				return Action::Query;
+				return query(now, encoder, true);
 			}
 			return Action::Wait;
 		}
@@ -100,11 +130,19 @@ struct DriveLink {
 			stopping = 0;
 		}
 		if (idle_required && !idle) { return fail(now, Failure::UnexpectedState); }
-		if (requested && now - requested < PollUs) { return Action::Wait; }
 		if (!slot) { return Action::Wait; }
-		retried = false;
-		last_query = requested = now;
-		return Action::Query;
+		if (diagnostic) {
+			// Open the search window early so it cannot extend the normal
+			// polling deadline. Irregular telemetry cannot starve the query.
+			if (!first_due) { first_due = now + LeadUs; }
+			const uint64_t due = requested ? requested + PollUs : first_due;
+			if (now + LeadUs < due || (now < due && phase_at(now, encoder) != Gap)) {
+				return Action::Wait;
+			}
+		} else if (requested && now - requested < PollUs) {
+			return Action::Wait;
+		}
+		return query(now, encoder, false);
 	}
 };
 }

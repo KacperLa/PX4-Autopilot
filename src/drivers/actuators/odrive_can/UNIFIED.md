@@ -163,10 +163,19 @@ pulse. Monitor, shadow and simulation never send physical queries. No
 traffic is guaranteed while the driver is stopped or between sessions.
 
 In query and recovery, stagger motor-error requests by at least 12 ms.
-Optional diagnostic reads wait for both replies and a gap after the last
-health request. If a reply is missing, allow one repeat only for an idle
-axis with fresh feedback at or after 32 ms, strictly inside the original
-80 ms window. This can refresh the drive watchdog once. A late response
+For each diagnostic health poll, look for encoder age 2–5.5 ms during
+the 12 ms preceding the 100 ms due time. This aims for the work tick after
+an encoder batch. The timestamp is the software receive time. The first
+poll can wait up to 12 ms after obtaining a slot. If no gap appears,
+use the next available slot at the due time. Optional diagnostic reads
+wait for both replies and a gap after the last health request. If a reply
+is missing, allow one repeat only for an idle axis with fresh feedback.
+Look for a gap from 32 ms, falling back at 44 ms, strictly inside the
+original 80 ms window. Driver status groups requests by encoder age
+(burst under 2 ms, gap 2–5.5 ms, other above 5.5 ms). A miss records an
+unanswered attempt at retry or timeout. Legacy CAN has no transaction
+ID, so a late first response could satisfy the repeat. These statistics
+cannot by themselves identify which device dropped a frame. This can refresh the drive watchdog once. A late response
 cannot undo isolation. Clears and motor commands are never retried by
 this mechanism. No diagnostic retry is permitted in hardware or bench.
 Inspect per-axis reply and retry counts and the latched isolation reason
