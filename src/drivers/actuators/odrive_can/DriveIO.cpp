@@ -59,7 +59,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 	const bool received = _command_sub.update(&cmd) && cmd.session == _session_id;
 	const bool current = received && ron::current_command(cmd, now, _session_id, _last_command, uint8_t(_state), gate);
 	const auto age = now - (_last_command ? _last_command : _first_feedback);
-	if (_parameter_update_sub.updated() || (shadow && !disarmed) || gate == ron::Gate::Fault
+	if (configuration_changed() || (shadow && !disarmed) || gate == ron::Gate::Fault
 	    || (gate == ron::Gate::Disarmed && (!disarmed || !idle))) {
 		enter_fault("authority changed", 1);
 	} else if (!idle && !healthy) {

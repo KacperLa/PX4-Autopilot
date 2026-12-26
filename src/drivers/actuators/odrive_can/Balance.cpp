@@ -201,7 +201,12 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 				&& configuration_valid() && _param_control_mode.get() == static_cast<int>(ControlMode::Velocity)
 				&& _param_watchdog_ms.get() <= 500 && timeout >= 40 && timeout <= 200
 				&& _param_balance.get() == 0 && _param_bal_shdw.get() == 0
-				&& (sign == 1 || sign == -1) && !_parameter_update_sub.updated();
+				&& (sign == 1 || sign == -1)
+#ifdef RON_UNIFIED
+				&& !configuration_changed();
+#else
+				&& !_parameter_update_sub.updated();
+#endif
 	const bool safe = allowed && configured && !transient && dt > 0 && dt <= 12000 && axes_ready(now)
 			  && _axes[other].heartbeat.axis_state == idle
 			  && fabsf(_axes[other].encoder.velocity_turns_s) < 0.03f

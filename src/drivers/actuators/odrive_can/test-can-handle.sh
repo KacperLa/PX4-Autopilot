@@ -59,6 +59,14 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 	++writes;
 	return n;
 }
+struct parameter_update_s {};
+struct FakeParam {
+	int cached{}, live{};
+	int get() const {return cached;}
+	const int &reference() const {return cached;}
+	const int *handle() const {return &live;}
+};
+static inline int param_get(const int *p, int *v) { *v = *p; return 0; }
 struct ODriveCAN {
 	ron::Session _session{ron::Session::Hardware};
 	bool _revoked{}, _clear_window{};
@@ -76,10 +84,23 @@ struct ODriveCAN {
 	} _axes[2];
 	bool disarmed{true};
 	bool session_disarmed() { return disarmed; }
-	struct { bool updated() const {return false;} } _parameter_update_sub;
+	struct {
+		bool pending{};
+		bool updated() const {return pending;}
+		bool update(parameter_update_s *) {pending=false;return true;}
+	} _parameter_update_sub;
+	bool _config_changed{};
+	bool configuration_changed();
+CPP
+# Mirror every cached driver parameter and check each can trip the guard.
+params=$(sed -nE 's/.*\) (_param_[a-z0-9_]+),?$/\1/p' ODriveCAN.hpp)
+test -n "$params"
+for name in $params; do echo "FakeParam $name;"; done >> "$work/test.cpp"
+cat >> "$work/test.cpp" <<'CPP'
+
 	uint64_t _last_feedback{}, _last_idle_command{};
 	static constexpr uint64_t CommandPeriodUs = 20000;
-	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (_session == ron::Session::Recover));}
+	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (_session == ron::Session::Recover && !_config_changed));}
 	void publish_snapshot(uint64_t) {}
 	unsigned published{};
 	void publish_feedback(uint64_t) { ++published; }
@@ -106,12 +127,19 @@ sed -n '/^void ODriveCAN::receive_frames()/,/^}/p' ODriveCAN.cpp >> "$work/test.
 cat >> "$work/test.cpp" <<'CPP'
 #ifdef RON_UNIFIED
 CPP
-sed -n '/^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
+sed -n '/^bool ODriveCAN::configuration_changed()/,/^}/p; /^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 echo '#endif' >> "$work/test.cpp"
 sed -n '/^bool ODriveCAN::open_can()/,/^}/p; /^void ODriveCAN::close_can()/,/^}/p; /^bool ODriveCAN::transmit(/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main() {
 	ODriveCAN driver;
+#ifdef RON_UNIFIED
+CPP
+for name in $params; do
+    echo "{ ODriveCAN d; d.$name.live = 1; d._parameter_update_sub.pending = true; assert(d.configuration_changed()); }"
+done >> "$work/test.cpp"
+cat >> "$work/test.cpp" <<'CPP'
+#endif
 	auto frame = odrive_can::set_input_torque(0, 0.f);
 	fail_open = true;
 	assert(!driver.open_can() && !driver.transmit(frame));
@@ -210,6 +238,23 @@ int main() {
 			assert(!driver.transmit({uint16_t(id), 0, {}, true}));
 			driver._clear_window = false;
 		}
+		// A gyro notification leaves the session and clear permission intact.
+		driver._parameter_update_sub.pending = true;
+		driver.monitor();
+		assert(!driver._config_changed && !driver._parameter_update_sub.pending && driver._fd == 11);
+		// Remapping locks out clear without stopping traffic to the original pair.
+		driver._param_node_right.live = 5;
+		driver._parameter_update_sub.pending = true;
+		driver.monitor();
+		assert(driver._config_changed && !driver._revoked && driver._fd == 11);
+		assert(driver._param_node_right.get() == 0);
+		driver._clear_window = true;
+		assert(!driver.transmit({0x18, 0, {}, false}));
+		driver._clear_window = false;
+		assert(driver.transmit({3, 8, {}, true}) == (session != ron::Session::Monitor));
+		driver._param_node_right.live = 0;
+		assert(driver.configuration_changed());
+		driver._config_changed = false; // reset fixture
 		driver.disarmed = false;
 		driver.monitor();
 		assert(driver._revoked && driver._fd < 0);

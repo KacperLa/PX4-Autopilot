@@ -70,6 +70,7 @@ struct ODriveCAN {
 	void service_links(uint64_t);
 	void stop_once();
 	Queue _test_sub, _parameter_update_sub;
+	bool configuration_changed() { return _parameter_update_sub.updated(); }
 	struct Axis {
 		Heartbeat heartbeat{};
 		EncoderEstimates encoder{};

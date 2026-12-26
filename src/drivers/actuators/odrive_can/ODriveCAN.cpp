@@ -311,7 +311,7 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 		const bool query = (_session == ron::Session::Query || recovery)
 				   && ron::diagnostic_request(frame, right, left);
 		const auto node = odrive_can::node_id(frame.id);
-		const bool clear = recovery && _clear_window && !frame.remote_request && frame.length == 0
+		const bool clear = recovery && _clear_window && !_config_changed && !_parameter_update_sub.updated() && !frame.remote_request && frame.length == 0
 				   && node == right && right != left && left < 63
 				   && odrive_can::command(frame.id) == odrive_can::Command::ClearErrors;
 
@@ -724,9 +724,47 @@ void ODriveCAN::service_links(hrt_abstime now)
 	}
 }
 
+// Never refresh the cached values in place. In particular, a stop must
+// reach the nodes selected at startup, even after a node parameter edit.
+bool ODriveCAN::configuration_changed()
+{
+	if (_config_changed || !_parameter_update_sub.updated()) { return _config_changed; }
+
+	parameter_update_s update{};
+	const auto changed = [](const auto &p) {
+		auto value = p.get();
+		return param_get(p.handle(), &value) != 0 || memcmp(&value, &p.reference(), sizeof(value)) != 0;
+	};
+
+	// Consume the notification before reading. A concurrent edit stays pending.
+	_config_changed = !_parameter_update_sub.update(&update)
+			  || changed(_param_bal_shdw) || changed(_param_bal_sat)
+			  || changed(_param_bal_run) || changed(_param_cg_lead)
+			  || changed(_param_cg_ff) || changed(_param_ext_v)
+			  || changed(_param_ext_y) || changed(_param_cg_mode)
+			  || changed(_param_cg_max) || changed(_param_cg_slew)
+			  || changed(_param_cg_tmo) || changed(_param_tilt)
+			  || changed(_param_rate_limit) || changed(_param_dwell)
+			  || changed(_param_balance) || changed(_param_kp)
+			  || changed(_param_kd) || changed(_param_kv)
+			  || changed(_param_ky) || changed(_param_trim)
+			  || changed(_param_speed_limit) || changed(_param_radius)
+			  || changed(_param_track) || changed(_param_right_sign)
+			  || changed(_param_left_sign) || changed(_param_node_right)
+			  || changed(_param_node_left) || changed(_param_control_mode)
+			  || changed(_param_max_velocity) || changed(_param_max_torque)
+			  || changed(_param_velocity_slew) || changed(_param_torque_slew)
+			  || changed(_param_command_timeout_ms) || changed(_param_heartbeat_timeout_ms)
+			  || changed(_param_feedback_timeout_ms) || changed(_param_watchdog_ms);
+
+	if (_config_changed) { PX4_ERR("ODrive configuration changed, restart session"); }
+
+	return _config_changed;
+}
+
 void ODriveCAN::monitor()
 {
-	if (!session_disarmed() || _parameter_update_sub.updated()) {
+	if (!session_disarmed()) {
 		_revoked = true;
 #ifdef RON_BALANCE
 		if (_session == ron::Session::Recover) {
@@ -736,6 +774,7 @@ void ODriveCAN::monitor()
 		close_can();
 		return;
 	}
+	const bool changed = configuration_changed();
 	receive_frames();
 	const auto stamp = hrt_absolute_time();
 	service_links(stamp);
@@ -743,7 +782,7 @@ void ODriveCAN::monitor()
 	const bool both_idle = _axes[0].heartbeat.axis_state == idle && _axes[1].heartbeat.axis_state == idle;
 	diagnostics(stamp, _session == ron::Session::Recover && !_link[0].isolated && !_link[1].isolated
 		    && both_idle && session_disarmed()
-		    && !_parameter_update_sub.updated());
+		    && !changed && !configuration_changed());
 	publish_snapshot(stamp);
 
 	if (stamp - _last_feedback >= CommandPeriodUs) {
@@ -881,6 +920,7 @@ int ODriveCAN::print_status()
 {
 	ModuleBase::print_status();
 #ifdef RON_UNIFIED
+	if (_config_changed) { PX4_INFO("configuration changed: restart required"); }
 	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), static_cast<int>(_revoked), static_cast<unsigned>(ron_sim_generation()));
 	if (_session == ron::Session::Sim) {
 		PX4_INFO("serial DMA poll %u us", _fast_dma && !_revoked ? 500u : 1000u);

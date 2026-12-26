@@ -107,6 +107,8 @@ private:
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
+	bool _config_changed{};
+	bool configuration_changed();
 	ron::DriveLink _link[AxisCount]{};
 	void service_links(hrt_abstime now);
 	void stop_once();

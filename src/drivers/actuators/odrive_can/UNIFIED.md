@@ -39,8 +39,7 @@ no kill, lockdown, termination, calibration or failsafe flags.
 
 All driver-only sessions require both balance parameters off and a fresh
 disarm. They publish feedback, drive diagnostics and odometry without
-starting the controller or mixer. Loss of disarm or a parameter notification
-revokes monitoring. None commands idle, so verify the drives
+starting the controller or mixer. Loss of disarm revokes monitoring. None commands idle, so verify the drives
 are already idle independently. Monitor cannot resolve an initialization
 timeout or fetch telemetry that is only available by remote request.
 
@@ -81,7 +80,7 @@ flowchart LR
 | Driver → controller and estimator | `ron_drive_feedback` carries the session start time, mode, driver state, health, idle status, encoder timestamps, raw turns and turns/s, direction signs and previously applied setpoints. Order is right, left. |
 | Controller → mixer → controller | The controller samples on its own 4 ms timer. The mixer allocates common and turn effort under torque and slew limits. A valid reply must match the original sample time, arrive within 3999 µs and be bounded. The controller checks IMU age, attitude reset, tilt, rates, upright dwell, compensation, arming, saturation and divergence. |
 | Controller → driver | `ron_drive_command` carries the session, timestamp, validity deadline, expected state, gate, authorization, fault, dt and two torque requests. The nested trace is for logging only. The driver appends its CAN write journal. No authority is inferred from the trace. |
-| Driver → CAN | Check current session, increasing timestamps, age under 4 ms, gate, driver state, valid sensor deadline, drive feedback, torque and slew bounds. Driver checks command silence on its own ticks after 8 ms (12 ms for the first publication). Parameter changes revoke motion sessions. A new session requires fresh disarm. |
+| Driver → CAN | Check current session, increasing timestamps, age under 4 ms, gate, driver state, valid sensor deadline, drive feedback, torque and slew bounds. Driver checks command silence on its own ticks after 8 ms (12 ms for the first publication). Changes to cached drive or balance settings revoke motion sessions. A new session requires fresh disarm. |
 | Estimator → telemetry | Independent 4 ms sampling, signed wheel travel and pitch/yaw compensation. Session change resets odometry. Consumers must check sample age, segment and validity. |
 
 ### Fault and watchdog behavior
@@ -132,6 +131,17 @@ driver grants a nonzero generation. New sessions and gaps over 100 ms
 require step zero. Stale packets cannot seed the next controller state.
 Simulation never automatically switches to a physical mode. The simulator
 exits on missed or invalid replies and never substitutes local control.
+
+## Parameter updates during physical sessions
+
+The driver compares each cached ODrive and balance setting with its live
+value on a PX4 update. Unrelated notifications such as gyro calibration
+leave the session unchanged. A changed setting or failed read blocks
+motion and fault clearing until a new session, even if the value is restored.
+The current session retains the original nodes and directions. Active
+hardware requests a paired stop on the original nodes. Query and recovery
+continue supervising responsive idle axes. Passive monitor stays silent.
+Stop and restart explicitly while disarmed to adopt new settings.
 
 ## Driver liveness and motion authority
 
