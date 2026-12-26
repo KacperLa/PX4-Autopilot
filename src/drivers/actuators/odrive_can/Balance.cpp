@@ -245,7 +245,8 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 		_state = DriverState::WaitingForClosedLoop;
 
 	} else if (action == 2) {
-		const float target = sign * _bench.value * math::min(0.1f, _param_max_velocity.get());
+		constexpr float bench_limit_turns_s = 10.f / 60.f;
+		const float target = sign * _bench.value * math::min(bench_limit_turns_s, _param_max_velocity.get());
 		const float command = slew(i, target, math::min(0.5f, _param_velocity_slew.get()), now);
 		ok = transmit(set_input_velocity(node, command));
 		if (ok) {

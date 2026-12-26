@@ -18,7 +18,7 @@ public:
 	uint16_t get_id() override { return get_id_static(); }
 	unsigned get_size() override
 	{
-		const unsigned packets = (_sub.advertised() ? 2u : 0u) + unsigned(_drive.advertised())
+		const unsigned packets = unsigned(_sub.advertised()) + unsigned(_trace.advertised()) + unsigned(_drive.advertised())
 					 + unsigned(_odom.advertised()) + unsigned(_wheels.advertised());
 		return packets * (MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES);
 	}
@@ -31,7 +31,6 @@ private:
 	uORB::Subscription _odom{ORB_ID(ron_odometry)};
 	uORB::Subscription _wheels{ORB_ID(wheel_encoders)};
 	unsigned _side{0};
-	bool _trace_next{false};
 	uORB::Subscription _trace{ORB_ID(ron_balance_trace)};
 
 	bool send() override
@@ -47,39 +46,31 @@ private:
 		packet.target_system = _mavlink->get_system_id();
 		packet.target_component = ron::Companion;
 		bool sent = false;
-		if (_sub.update(&status)) {
+		// A bench session can publish traces without any balance status.
+		// Prioritize alternating drive reports, even with just one free slot.
+		const auto available = [this]() {
+			return _mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES;
+		};
+		ron_drive_status_s drive{};
+
+		if (available() && _drive.update(&drive)) {
+			packet.payload_length = ron::DriveLength;
+			ron::encode_drive(drive, _side, packet.payload);
+			_side ^= 1;
+			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+			sent = true;
+		}
+
+		if (available() && _sub.update(&status)) {
+			memset(packet.payload, 0, sizeof(packet.payload));
 			packet.payload_length = ron::StatusLength;
 			ron::encode(status, packet.payload);
 			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
 			sent = true;
 		}
 
-		ron_drive_status_s drive{};
-
-		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
-		    && (!_trace_next || !_trace.updated()) && _drive.update(&drive)) {
-			_trace_next = true;
-			packet.payload_length = ron::DriveLength;
-			ron::encode_drive(drive, _side, packet.payload);
-			_side ^= 1;
-			sent = true;
-			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
-		}
-
-		if (_trace_next && packet.payload_length == ron::StatusLength
-		    && _mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES) {
-			ron_balance_trace_s trace{};
-
-			if (_trace.copy(&trace)) {
-				packet.payload_length = ron::TraceLength;
-				ron::encode_trace(trace, packet.payload);
-				mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
-				_trace_next = false;
-			}
-		}
-
 		ron_odometry_s odom{};
-		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
+		if (available()
 		    && _odom.update(&odom) && hrt_elapsed_time(&odom.timestamp) < 120000) {
 			memset(packet.payload, 0, sizeof(packet.payload));
 			packet.payload_length = 60;
@@ -88,11 +79,23 @@ private:
 			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
 		}
 		wheel_encoders_s wheels{};
-		if (_mavlink->get_free_tx_buf() >= MAVLINK_MSG_ID_TUNNEL_LEN + MAVLINK_NUM_NON_PAYLOAD_BYTES
+		if (available()
 		    && _wheels.update(&wheels) && wheels.timestamp && hrt_elapsed_time(&wheels.timestamp) < 120000) {
 			memset(packet.payload, 0, sizeof(packet.payload));
 			packet.payload_length = ron::WheelsLength;
 			ron::encode_wheels(wheels, packet.payload);
+			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+			sent = true;
+		}
+
+
+		ron_balance_trace_s trace{};
+
+		if (available() && _trace.updated() && _trace.copy(&trace) && trace.timestamp
+		    && hrt_elapsed_time(&trace.timestamp) < 120000) {
+			memset(packet.payload, 0, sizeof(packet.payload));
+			packet.payload_length = ron::TraceLength;
+			ron::encode_trace(trace, packet.payload);
 			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
 			sent = true;
 		}

@@ -169,8 +169,10 @@ The driver must be disarmed and balance and shadow both disabled. Requires
 velocity mode, positive velocity/slew limits, valid direction, healthy idle
 axes and fresh feedback. Commander applies standard actuator-test checks.
 Never bypass the safety switch or kill. The window expires after 30 seconds.
-A positive normalized request maps to at most 0.1 motor turns/s, slew at most
-0.5 turns/s². Refresh within ODRV_CMD_TMO (40 to 200 ms) and the request lease.
+A positive normalized request maps to at most 10 RPM (1/6 motor turns/s), slew at most
+0.5 turns/s². A lower ODRV_MAX_VEL still wins. The measured-speed trip
+remains 0.18 turns/s (10.8 RPM). The command ceiling does not guarantee
+measured speed, and a brief overshoot can trip the test. Refresh within ODRV_CMD_TMO (40 to 200 ms) and the request lease.
 The absolute one-second limit includes closed-loop entry. Release, stale data,
 invalid request or other-wheel request stops the session. Stop and restart
 the driver explicitly for another attempt. An accepted MAVLink command alone

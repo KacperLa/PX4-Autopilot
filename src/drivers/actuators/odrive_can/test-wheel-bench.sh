@@ -295,7 +295,7 @@ int main() {
 		assert(node_id(d.tx.back().id)==wheel && d.tx.back().data[0]==8);
 		d._axes[wheel].heartbeat.axis_state=8;
 		unsigned queries[2]{};
-		for(int n=1;n<=60;n++) {
+		for(int n=1;n<=100;n++) {
 			clock_us+=4000;d.refresh();
 			const auto before=d.tx.size();
 			d.service_links(clock_us);
@@ -311,11 +311,12 @@ int main() {
 			const auto &f=d.tx.back();
 			assert(node_id(f.id)==wheel && command(f.id)==Command::SetInputVelocity);
 			const float speed=get_le<float>(f.data)*(wheel?-1:1);
-			assert(speed>0 && speed<=0.1f && speed<=0.00201f*n);
+			assert(speed>0 && speed<=10.f/60.f && speed<=0.00201f*n);
+			if(n==100) assert(speed==10.f/60.f);
 		}
 		clock_us+=4000;
-		assert(queries[0]==3 && queries[1]==3);
-		for(int fault=0;fault<10;fault++) {
+		assert(queries[0]==4 && queries[1]==4);
+		for(int fault=0;fault<11;fault++) {
 			auto bad=d;
 			if(fault==0) bad._axes[wheel].encoder_timestamp-=31000;
 			if(fault==1) bad._axes[1-wheel].heartbeat.axis_state=8;
@@ -324,6 +325,7 @@ int main() {
 			if(fault==4) bad.command(1-wheel);
 			if(fault==5) bad._axes[wheel].encoder.velocity_turns_s=wheel?.1f:-.1f;
 			if(fault==6) bad._axes[1-wheel].encoder.velocity_turns_s=.1f;
+			if(fault==10) bad._axes[wheel].encoder.velocity_turns_s=wheel?-.18f:.18f;
 			if(fault==7) bad._parameter_update_sub.data.push_back({});
 			bad.bench(clock_us,fault!=8,fault==9,4000);
 			assert(bad._bench.phase==3);

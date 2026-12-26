@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+bash test-telemetry.sh
 bash test-can-handle.sh
 bash test-recovery.sh
 work=$(mktemp -d)
