@@ -16,6 +16,7 @@ void ODriveCAN::publish_snapshot(hrt_abstime now)
 		w.encoder_us[i] = _axes[i].encoder_timestamp;
 		w.turns[i] = _axes[i].encoder.position_turns;
 		w.turns_s[i] = _axes[i].encoder.velocity_turns_s;
+		w.position_velocity[i] = _velocity_log[i].update(now, w.encoder_us[i], w.turns[i]);
 		w.applied_nm[i] = _axes[i].applied_setpoint;
 		w.direction[i] = i ? _param_left_sign.get() : _param_right_sign.get();
 		w.both_idle &= _axes[i].heartbeat.axis_state == uint8_t(odrive_can::AxisState::Idle);

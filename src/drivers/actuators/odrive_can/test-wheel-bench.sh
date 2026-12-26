@@ -9,6 +9,7 @@ cat >"$work/bench.cpp" <<'CPP'
 #define PX4_INFO(...) ((void)0)
 #include "Session.hpp"
 #include "DriveLink.hpp"
+#include "WheelVelocity.hpp"
 #include "BalanceCg.hpp"
 #include "WheelJournal.hpp"
 #include <algorithm>
@@ -64,6 +65,7 @@ template<class T> struct Param { T v; T get() const {return v;} };
 struct ODriveCAN {
 #ifdef TEST_DRIVE_BOUNDARY
 	TestTopic<ron_drive_feedback_s> _feedback_pub;
+	ron::WheelVelocity _velocity_log[2]{};
 	TestTopic<ron_drive_command_s> _command_sub;
 	TestTopic<actuator_armed_s> _armed_sub;
 	TestTopic<vehicle_status_s> _status_sub;
@@ -335,6 +337,12 @@ int main() {
 				d._link[node_id(q.id)].answered=clock_us+1;
 			}
 			if(n%10==0) d.command(wheel);
+			// Backdrive for 60 ms through 0.03 turns on each wheel.
+			if(n>=85) {
+				auto &e=d._axes[wheel].encoder;
+				e.velocity_turns_s=wheel?.5f:-.5f;
+				e.position_turns=e.velocity_turns_s*.004f*(n-85);
+			}
 			d.bench(clock_us,true,false,4000);
 			assert(d._bench.phase==2 && d.tx.size()==7u+n+queries[0]+queries[1]);
 			const auto &f=d.tx.back();
@@ -345,6 +353,40 @@ int main() {
 		}
 		clock_us+=4000;
 		assert(queries[0]==4 && queries[1]==4);
+		{
+			auto below=d;
+			below._axes[wheel].encoder.velocity_turns_s=wheel?-.999f:.999f;
+			below.bench(clock_us,true,false,4000);
+			assert(below._bench.phase==2 && !below._revoked);
+		}
+		{
+			const float sign=wheel?-1.f:1.f;
+			auto jitter=d;
+			auto &e=jitter._axes[wheel].encoder;
+			e.velocity_turns_s=-.80816f*sign;
+			e.position_turns=-.00874f*sign;
+			jitter.bench(clock_us,true,false,4000);
+			assert(jitter._bench.phase==2 && !jitter._revoked);
+			e.velocity_turns_s=0.f;
+			jitter.bench(clock_us,true,false,4000);
+			assert(jitter._bench.phase==2);
+			e.position_turns=.1f*sign;
+			jitter.bench(clock_us,true,false,4000);
+			e.position_turns=.089f*sign;
+			jitter.bench(clock_us,true,false,4000);
+			assert(jitter._bench.phase==2 && !jitter._revoked && jitter._bench.stop==0);
+			auto invalid=d;
+			invalid._axes[wheel].encoder.position_turns=NAN;
+			invalid.bench(clock_us,true,false,4000);
+			assert(invalid._bench.stop==4);
+			invalid.check_idle();
+			auto entry=d;
+			entry._bench.phase=1;
+			entry._axes[wheel].encoder.velocity_turns_s=-.04f*sign;
+			entry.bench(clock_us,true,false,4000);
+			assert(entry._bench.stop==4);
+			entry.check_idle();
+		}
 		for(int fault=0;fault<11;fault++) {
 			auto bad=d;
 			if(fault==0) bad._axes[wheel].encoder_timestamp-=31000;
@@ -352,9 +394,9 @@ int main() {
 			if(fault==2) bad._axes[wheel].heartbeat.axis_error=1;
 			if(fault==3) bad.fail=true;
 			if(fault==4) bad.command(1-wheel);
-			if(fault==5) bad._axes[wheel].encoder.velocity_turns_s=wheel?.1f:-.1f;
+			if(fault==5) bad._axes[wheel].encoder.velocity_turns_s=wheel?1.f:-1.f;
 			if(fault==6) bad._axes[1-wheel].encoder.velocity_turns_s=.1f;
-			if(fault==10) bad._axes[wheel].encoder.velocity_turns_s=wheel?-.18f:.18f;
+			if(fault==10) bad._axes[wheel].encoder.velocity_turns_s=wheel?-1.f:1.f;
 			if(fault==7) bad._parameter_update_sub.data.push_back({});
 			bad.bench(clock_us,fault!=8,fault==9,4000);
 			assert(bad._bench.phase==3);

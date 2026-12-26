@@ -224,7 +224,12 @@ reports under ~/.local/state/ron-px4/recovery before sending its request.
 Absent subsystem detail is unknown, not evidence of a healthy subsystem.
 
 PX4 checks fresh idle heartbeats, node mapping, report echo and incident
-identity. One CAN clear addressed to the right node clears the entire board.
+identity. A new health poll can temporarily leave a previously confirmed
+link awaiting a reply. PX4 holds the original clear request for at most
+20 ms from local receipt and rechecks the same incident, idle state,
+configuration and both link confirmations before sending. A missing
+reply or lost eligibility results in refusal. The driver never retries
+a clear on CAN. One CAN clear addressed to the right node clears the entire board.
 No state, setpoint or controller mode frames are permitted. The driver
 stays faulted until both idle heartbeats are healthy and newer than the
 write. Failed delivery, lost confirmation or recurrence leaves it faulted.

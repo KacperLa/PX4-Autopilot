@@ -4,6 +4,7 @@ uint64 session
 uint64[2] encoder_us
 float32[2] turns
 float32[2] turns_s
+float32[2] position_velocity # Log only, raw axis turns/s over ~40 ms, NaN without fresh history
 float32[2] applied_nm
 int32[2] direction
 uint8 mode

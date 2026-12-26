@@ -684,6 +684,7 @@ bool LoggedTopics::initialize_logged_topics(SDLogProfileMask profile)
 		add_topic("ron_balance_trace", 0);
 		add_topic("ron_balance_status", 0);
 		add_topic("ron_drive_status", 0);
+		add_topic("ron_drive_feedback", 0);
 		add_topic("ron_odometry", 0);
 		add_topic("actuator_test", 0);
 		add_topic("wheel_encoders", 0);

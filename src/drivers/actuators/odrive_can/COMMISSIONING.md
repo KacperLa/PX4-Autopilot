@@ -173,7 +173,12 @@ axes and fresh feedback. Commander applies standard actuator-test checks.
 Never bypass the safety switch or kill. The window expires after 30 seconds.
 A positive normalized request maps to at most 10 RPM (1/6 motor turns/s), slew at most
 0.5 turns/s². A lower ODRV_MAX_VEL still wins. The measured-speed trip
-remains 0.18 turns/s (10.8 RPM). The command ceiling does not guarantee
+is 1 turn/s (60 RPM) in the commanded direction. During active unified bench
+control the selected wheel may be backdriven. The same 60 RPM cutoff
+applies in either direction, with no separate reverse timer or rollback
+distance limit. Entry and the other wheel still require less than 1.8 RPM
+in either direction. Verify the physical direction independently.
+The command ceiling does not guarantee
 measured speed, and a brief overshoot can trip the test. Refresh within ODRV_CMD_TMO (40 to 200 ms) and the request lease.
 The absolute one-second limit includes closed-loop entry. Release, stale data,
 invalid request or other-wheel request stops the session. Stop and restart

@@ -1,3 +1,41 @@
+// Feed both encoders through the production publication path. The raw
+// speed spike must survive even when position implies a slower speed.
+{
+	ODriveCAN d;
+	constexpr uint64_t start = 1000000;
+	for (unsigned i = 0; i <= 50; ++i) {
+		const auto now = start + i * 4000;
+		for (unsigned j = 0; j < 2; ++j) {
+			auto &axis = d._axes[j];
+			axis.encoder_timestamp = now - j * 1000;
+			axis.encoder.position_turns = (j ? -1.f : 1.f) * i * .001f;
+			axis.encoder.velocity_turns_s = j ? -.68056f : 0.f;
+		}
+		d.publish_snapshot(now);
+		const auto &w = d._feedback_pub.sample;
+		assert(w.turns_s[1] == -.68056f && w.turns_s[0] == 0.f);
+		if (i < 9) {
+			assert(std::isnan(w.position_velocity[0]));
+		} else {
+			assert(fabsf(w.position_velocity[0] - .25f) < .00001f);
+			assert(fabsf(w.position_velocity[1] + .25f) < .00001f);
+		}
+	}
+	assert(d.tx.empty());
+}
+{
+	ron::WheelVelocity v;
+	assert(std::isnan(v.update(1, 0, 0.f)));
+	assert(std::isnan(v.update(100000, 100000, 0.f)));
+	assert(fabsf(v.update(141000, 141000, .041f) - 1.f) < .00001f);
+	assert(fabsf(v.update(145000, 141000, .041f) - 1.f) < .00001f);
+	assert(std::isnan(v.update(172000, 141000, .041f)));
+	assert(std::isnan(v.update(181000, 181000, .082f)));
+	assert(std::isnan(v.update(230000, 230000, 1.f)));
+	assert(std::isnan(v.update(231000, 229000, 1.f)));
+	assert(std::isnan(v.update(232000, 233000, 1.f)));
+	assert(std::isnan(v.update(235000, 235000, NAN)));
+}
 // Exercise the actual hardware session consumer with a fake CAN sink.
 for (int test = 0; test < 16; ++test) {
 	ODriveCAN d;

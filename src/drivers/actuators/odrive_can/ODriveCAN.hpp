@@ -45,6 +45,7 @@
 #ifdef RON_UNIFIED
 #include "Session.hpp"
 #include "DriveLink.hpp"
+#include "WheelVelocity.hpp"
 #include "ControlSample.hpp"
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/ron_drive_feedback.h>
@@ -114,6 +115,7 @@ private:
 	bool session_disarmed();
 	void monitor();
 	uORB::Publication<ron_drive_feedback_s> _feedback_pub{ORB_ID(ron_drive_feedback)};
+	ron::WheelVelocity _velocity_log[AxisCount]{};
 	uORB::SubscriptionCallbackWorkItem _command_sub{this, ORB_ID(ron_drive_command)};
 	bool _registered{};
 	hrt_abstime _session_id{}, _first_feedback{}, _last_command{};
@@ -154,6 +156,9 @@ private:
 	void diagnostics(hrt_abstime now, bool safe);
 	ron::DriveDetail _detail[2]{};
 	ron::ClearGuard _clear{};
+#ifdef RON_UNIFIED
+	ron_drive_clear_s _pending_clear{};
+#endif
 	ron_drive_status_s _diag{};
 	hrt_abstime _last_detail_request{};
 	uint8_t _poll_index{};

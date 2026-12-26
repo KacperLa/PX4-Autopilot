@@ -69,9 +69,45 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	}
 	const bool eligible = ready && confirmed && !healthy && (!recovery || !_clear.sent);
 	ron_drive_clear_s request{};
+	bool have_request = _clear_sub.update(&request);
+	bool can_clear = eligible && same_incident && _diag.clear_ready;
+#ifdef RON_UNIFIED
+	// A normal health poll may start after the operator saw a confirmed pair.
+	// Keep only the original request for at most five 4 ms cycles. Never
+	// extend its deadline on duplicate input, or retry a CAN write.
+	constexpr hrt_abstime clear_wait_us = 20000;
 
-	if (_clear_sub.update(&request) && (!recovery || !_clear.sent)
-	    && _clear.accept(request, now, _diag.timestamp, eligible && same_incident && _diag.clear_ready, right, left)) {
+	if (_pending_clear.timestamp) {
+		request = _pending_clear;
+		_pending_clear = {};
+		have_request = true;
+	}
+
+	if (recovery && have_request && !_clear.sent) {
+		const bool timely = ron::fresh(now, request.timestamp, clear_wait_us);
+		can_clear &= timely;
+
+		if (!confirmed && timely && ready && !healthy && same_incident && _diag.clear_ready) {
+			bool awaiting_reply = true;
+
+			for (const auto &link : _link) {
+				awaiting_reply &= link.confirmed(now) || (!link.isolated && !link.stopping && link.replies
+						  && link.answered <= link.requested && ron::fresh(now, link.requested, link.reply_window));
+			}
+
+			// Validate on a copy so the real guard consumes the echo only once.
+			auto preview = _clear;
+
+			if (awaiting_reply && preview.accept(request, now, _diag.timestamp, true, right, left)) {
+				_pending_clear = request;
+				return;
+			}
+		}
+	}
+#endif
+
+	if (have_request && (!recovery || !_clear.sent)
+	    && _clear.accept(request, now, _diag.timestamp, can_clear, right, left)) {
 		// Ron has one dual-axis board. A second clear could erase a new incident.
 		const Frame clear{make_id(right, Command::ClearErrors), 0, {}};
 #ifdef RON_UNIFIED
@@ -238,10 +274,17 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 #else
 				&& !_parameter_update_sub.updated();
 #endif
+	constexpr float bench_trip_turns_s = 60.f / 60.f; // Measured speed, independent of the 10 RPM command cap.
+#ifdef RON_UNIFIED
+	const bool feedback_ok = ron::finite_float(axis.encoder.position_turns)
+				 && ron::finite_float(velocity) && fabsf(velocity) < bench_trip_turns_s;
+#else
+	const bool feedback_ok = velocity > -0.03f && velocity < bench_trip_turns_s;
+#endif
 	const bool safe = allowed && configured && !transient && dt > 0 && dt <= 12000 && axes_ready(now)
 			  && _axes[other].heartbeat.axis_state == idle
 			  && fabsf(_axes[other].encoder.velocity_turns_s) < 0.03f
-			  && velocity > -0.03f && velocity < 0.18f
+			  && feedback_ok
 			  && (_bench.phase == 2 || fabsf(velocity) < 0.03f)
 			  && ron::fresh(now, _axes[0].encoder_timestamp, 30000)
 			  && ron::fresh(now, _axes[1].encoder_timestamp, 30000)

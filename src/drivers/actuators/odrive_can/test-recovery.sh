@@ -35,6 +35,7 @@ struct ODriveCAN {
     ron::DriveDetail _detail[2]{};
     ron::DriveLink _link[2]{};
     ron::ClearGuard _clear{};
+    ron_drive_clear_s _pending_clear{};
     ron_drive_status_s _diag{};
     struct { void publish(const ron_drive_status_s &){} } _diag_pub;
     struct {
@@ -122,6 +123,37 @@ int main(){
             bad.tick(i!=4);
             assert(!bad.clears && bad._state==State::FaultLatched);
         }
+        // A normal health poll starts between the ready report and operator request.
+        now_us=d._clear_sub.req.timestamp;
+        auto polling=d;
+        polling._link[side].query(now_us,now_us,false);
+        polling.tick();
+        assert(!polling.clears);
+        auto delayed=polling;
+        delayed._link[side].reply(now_us);
+        delayed.tick();
+        assert(delayed.clears==1 && delayed._clear.result==1);
+        delayed.tick(); assert(delayed.clears==1);
+        for(int n=0;n<6;++n){
+            auto blocked=polling;
+            auto &link=blocked._link[side];
+            if(n==0) blocked.hb(side,42);
+            if(n==1) link.isolated=true;
+            if(n==2) blocked._axes[side].heartbeat_timestamp=1;
+            if(n==3) blocked.hb(side);
+            if(n==4) now_us+=24000;
+            if(n==4) link.reply(now_us);
+            blocked.tick(n!=5);
+            assert(!blocked.clears && blocked._clear.result==3 && !blocked._pending_clear.timestamp);
+            link.isolated=false; link.reply(now_us);
+            blocked.tick(); assert(!blocked.clears);
+        }
+        // Give the original independent cases a fresh clock.
+        now_us=d._clear_sub.req.timestamp;
+        auto timeout=polling;
+        for(int n=0;n<7;++n){timeout.request();timeout.tick();}
+        assert(!timeout.clears && timeout._clear.result==3 && !timeout._pending_clear.timestamp);
+        now_us=d._clear_sub.req.timestamp;
         auto failed=d; failed.write_ok=false; failed.tick();
         failed.hb(0);failed.hb(1);failed.tick();
         assert(failed._clear.result==4 && failed._state==State::FaultLatched);
