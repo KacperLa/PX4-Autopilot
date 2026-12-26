@@ -13,7 +13,7 @@ struct DriveLink {
 	static constexpr uint64_t StartupUs = 200000;
 	static constexpr uint64_t SeparationUs = 12000;
 	static constexpr uint64_t RetryUs = 32000;
-	// Physical diagnostic sessions only. Aim for one driver tick after
+	// Aim for one driver tick after
 	// draining a burst. RX stamps are software times, not CAN wire times.
 	static constexpr uint64_t LeadUs = 12000;
 	static constexpr uint64_t RetrySlackUs = 12000;
@@ -100,7 +100,7 @@ struct DriveLink {
 		if (!stopping) { stopping = now; }
 	}
 
-	Action step(uint64_t now, uint64_t heartbeat, uint64_t encoder, bool idle, bool idle_required, bool slot = true, bool diagnostic = false)
+	Action step(uint64_t now, uint64_t heartbeat, uint64_t encoder, bool idle, bool idle_required, bool slot)
 	{
 		if (isolated) { return Action::Wait; }
 		if (!opened) { opened = now; }
@@ -114,7 +114,7 @@ struct DriveLink {
 		// the original deadline or retry a clear, stop or motion command.
 		if (requested && !confirmed(now)) {
 			if (!fresh(now, requested, ReplyUs)) { return fail(now, Failure::Reply); }
-			if (diagnostic && !stopping && idle && slot && !retried
+			if (!stopping && idle_required && idle && slot && !retried
 			    && (phase_at(now, encoder) == Gap || now - requested >= RetryUs + RetrySlackUs)
 			    && now - requested >= RetryUs && now - requested < ReplyUs) {
 				return query(now, encoder, true);
@@ -131,7 +131,7 @@ struct DriveLink {
 		}
 		if (idle_required && !idle) { return fail(now, Failure::UnexpectedState); }
 		if (!slot) { return Action::Wait; }
-		if (diagnostic) {
+		{
 			// Open the search window early so it cannot extend the normal
 			// polling deadline. Irregular telemetry cannot starve the query.
 			if (!first_due) { first_due = now + LeadUs; }
@@ -139,8 +139,6 @@ struct DriveLink {
 			if (now + LeadUs < due || (now < due && phase_at(now, encoder) != Gap)) {
 				return Action::Wait;
 			}
-		} else if (requested && now - requested < PollUs) {
-			return Action::Wait;
 		}
 		return query(now, encoder, false);
 	}

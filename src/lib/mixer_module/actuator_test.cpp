@@ -43,15 +43,54 @@ ActuatorTest::ActuatorTest(const OutputFunction function_assignments[MAX_ACTUATO
 	reset();
 }
 
-void ActuatorTest::update(int num_outputs, float thrust_curve)
+void ActuatorTest::update(int num_outputs, float thrust_curve, SingleMotor *single)
 {
 	const hrt_abstime now = hrt_absolute_time();
 
 	actuator_test_s actuator_test;
 
+	unsigned generation = _actuator_test_sub.get_last_generation();
+
+	if (single && _in_test_mode && now >= _next_timeout) {
+		reset();
+		return;
+	}
+
 	while (_actuator_test_sub.update(&actuator_test)) {
-		if (actuator_test.timestamp == 0 ||
-		    hrt_elapsed_time(&actuator_test.timestamp) > 100_ms) {
+		if (single) {
+			const bool contiguous = _actuator_test_sub.get_last_generation() == ++generation;
+
+			if (actuator_test.timestamp <= single->opened && !single->function) { continue; }
+
+			const auto stamp = actuator_test.timestamp;
+			const int function = actuator_test.function;
+			bool assigned = false;
+
+			for (int i = 0; i < num_outputs; ++i) {
+				assigned |= int(_function_assignments[i]) == function;
+			}
+
+			if (actuator_test.timeout_ms > single->max_timeout_ms) {
+				actuator_test.timeout_ms = single->max_timeout_ms;
+			}
+
+			if (!contiguous || !assigned || function < int(OutputFunction::Motor1)
+			    || function > int(OutputFunction::MotorMax) || (single->function && single->function != function)
+			    || stamp <= single->last || stamp > now || now - stamp > 100_ms
+			    || actuator_test.action != actuator_test_s::ACTION_DO_CONTROL
+			    || !(actuator_test.value > 0.f && actuator_test.value <= 1.f)
+			    || now - stamp >= actuator_test.timeout_ms * 1000ULL) {
+				single->rejected = true;
+				reset();
+				return;
+			}
+
+			single->function = function;
+			single->last = stamp;
+		}
+
+		if (!single && (actuator_test.timestamp == 0 ||
+				hrt_elapsed_time(&actuator_test.timestamp) > 100_ms)) {
 			continue;
 		}
 
@@ -69,13 +108,13 @@ void ActuatorTest::update(int num_outputs, float thrust_curve)
 
 				if (in_test_mode) {
 					if (actuator_test.timeout_ms > 0) {
-						_next_timeout = now + actuator_test.timeout_ms * 1000;
+						_next_timeout = (single ? actuator_test.timestamp : now) + actuator_test.timeout_ms * 1000;
 					}
 
 					float value = actuator_test.value;
 
 					// handle motors
-					if ((int)OutputFunction::Motor1 <= actuator_test.function && actuator_test.function <= (int)OutputFunction::MotorMax) {
+					if (!single && (int)OutputFunction::Motor1 <= actuator_test.function && actuator_test.function <= (int)OutputFunction::MotorMax) {
 						actuator_motors_s motors;
 						motors.reversible_flags = 0;
 						_actuator_motors_sub.copy(&motors);

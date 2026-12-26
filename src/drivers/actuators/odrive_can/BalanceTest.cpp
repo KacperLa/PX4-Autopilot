@@ -453,7 +453,7 @@ TEST(Session, NoImplicitHardwareOrParameterEscalation)
 	args[1] = bench;
 	EXPECT_EQ(ron::select_session(2, args), Session::Off);
 	args[2] = confirm;
-	EXPECT_EQ(ron::select_session(3, args), Session::Left);
+	EXPECT_EQ(ron::select_session(3, args), Session::Off);
 	args[1] = shadow;
 	EXPECT_EQ(ron::select_session(2, args), Session::Shadow);
 	EXPECT_EQ(ron::select_session(3, args), Session::Off);
@@ -464,9 +464,8 @@ TEST(Session, NoImplicitHardwareOrParameterEscalation)
 			EXPECT_FALSE(ron::can_write(Session::Sim));
 			EXPECT_FALSE(ron::can_write(Session::Shadow));
 			EXPECT_FALSE(ron::can_write(Session::Off));
-			EXPECT_EQ(ron::compatible(Session::Hardware, enabled, preview), enabled == 1 && preview == 0);
+			EXPECT_EQ(ron::compatible(Session::Hardware, enabled, preview), (enabled == 0 || enabled == 1) && preview == 0);
 			EXPECT_EQ(ron::compatible(Session::Shadow, enabled, preview), enabled == 0 && preview == 1);
-			EXPECT_EQ(ron::compatible(Session::Right, enabled, preview), enabled == 0 && preview == 0);
 		}
 	}
 }
@@ -501,7 +500,7 @@ TEST(Session, FastPollIsExplicitAndRestores)
 	changes = 0;
 	auto apply = [](bool fast) { changes = changes * 10 + (fast ? 1 : 2); };
 	ron::SimulationPoll poll{};
-	for (auto s : {Session::Off, Session::Shadow, Session::Hardware, Session::Left, Session::Right}) {
+	for (auto s : {Session::Off, Session::Shadow, Session::Hardware}) {
 		poll.update(true, s, false, apply);
 	}
 	poll.update(false, Session::Sim, false, apply);

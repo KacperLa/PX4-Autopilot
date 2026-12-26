@@ -31,8 +31,8 @@ no kill, lockdown, termination, calibration or failsafe flags.
 | 0 | Off | No session. A bare start fails. |
 | 1 | `odrive_can start sim` | MuJoCo inputs over TELEM1, torque replies to the simulator. No CAN open. |
 | 2 | `odrive_can start shadow` | Live sensors and passive wheel feedback. Read-only CAN descriptor, no driver frame writes. |
-| 3 | Hardware | Requires the hardware selector, explicit confirm argument, balance enabled and shadow disabled. Physical output still requires existing arming, preconditions and safety gates. |
-| 4, 5 | Right or left commissioning | Separate one-shot session. Requires the matching bench selector, explicit confirm argument and both balance and shadow off. See COMMISSIONING.md. |
+| 3 | Hardware | Requires explicit confirmation and shadow disabled. With balance enabled, only the armed torque pipeline can drive. With balance disabled and velocity configured, only the restricted disarmed PX4 actuator test is accepted. See COMMISSIONING.md. |
+| 4, 5 | Reserved | Former wheel selectors are rejected. |
 | 6 | `odrive_can start monitor` | Driver alone. Read-write descriptor, all application frames blocked, including stop. |
 | 7 | `odrive_can start query` | Same driver plus idle-only diagnostic remote requests. These can refresh a drive watchdog. |
 | 8 | `odrive_can start recover confirm` | Explicit disarmed recovery for one dual-axis board. Allows diagnostic reads and one operator-requested board-wide clear. |
@@ -48,7 +48,7 @@ timeout or fetch telemetry that is only available by remote request.
 On the unified board target these four modules are separate scheduled work
 items on the same NuttX `hp_default` queue. They share a thread and address
 space. Only the driver opens CAN. Start `ron_controller` and `ron_mixer`
-before shadow or hardware, and stop the driver first. Start
+before shadow or balancing, and stop the driver first. Start
 `ron_estimator` separately for physical odometry, including in monitor
 mode. It has no motor authority and is optional for balancing.
 
@@ -165,14 +165,14 @@ flowchart TD
     D -->|New authorized session required| H
 ```
 
-In hardware, bench, query and recovery sessions the CAN work item requests
+In hardware, query and recovery sessions the CAN work item requests
 GetMotorError from each communicating axis every 100 ms. The driver
 uses the response timestamp independently of the error bits. Faults still
 inhibit motion. The same check covers the inactive wheel during a bench
 pulse. Monitor, shadow and simulation never send physical queries. No
 traffic is guaranteed while the driver is stopped or between sessions.
 
-In query and recovery, stagger motor-error requests by at least 12 ms.
+All three share one scheduler. Stagger motor-error requests by at least 12 ms.
 For each diagnostic health poll, look for encoder age 2–5.5 ms during
 the 12 ms preceding the 100 ms due time. This aims for the work tick after
 an encoder batch. The timestamp is the software receive time. The first
@@ -187,7 +187,7 @@ unanswered attempt at retry or timeout. Legacy CAN has no transaction
 ID, so a late first response could satisfy the repeat. These statistics
 cannot by themselves identify which device dropped a frame. This can refresh the drive watchdog once. A late response
 cannot undo isolation. Clears and motor commands are never retried by
-this mechanism. No diagnostic retry is permitted in hardware or bench.
+this mechanism. Retry requires both expected and reported idle, with no pending stop.
 Inspect per-axis reply and retry counts and the latched isolation reason
 in driver status before ending a session. A reply timeout identifies a
 missing timely reply, without distinguishing a dropped request from a
@@ -241,7 +241,7 @@ qualify the drive for powered operation.
 Run `bash test-balance.sh` in this directory with the GTest environment
 in BALANCE.md. It exercises the CAN open/write path under both compile
 variants, session selection, invalid/stale transitions, Rust lease and
-controller behavior, and the production bench method with fake devices.
+controller behavior, and the PX4 actuator-test handler and velocity output with fake devices.
 After the unified build, run `bash test-stages.sh` for the fake CAN command consumer and virtual exchange, and `bash test-module-boundaries.sh` for compiled topic ownership. Run the MuJoCo check separately. Preserve the two dedicated packages.
 
 Before powered testing, verify the unified image on an isolated bench.

@@ -57,7 +57,17 @@ public:
 
 	void reset();
 
-	void update(int num_outputs, float thrust_curve);
+	// Optional direct velocity output policy. Preserve normalized forward
+	// values, accept one motor per session and bound the sender's lease.
+	struct SingleMotor {
+		hrt_abstime opened{};
+		hrt_abstime last{};
+		uint32_t max_timeout_ms{};
+		int function{};
+		bool rejected{};
+	};
+
+	void update(int num_outputs, float thrust_curve, SingleMotor *single = nullptr);
 
 	void overrideValues(float outputs[MAX_ACTUATORS], int num_outputs);
 

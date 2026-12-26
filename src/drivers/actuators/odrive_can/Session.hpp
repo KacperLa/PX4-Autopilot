@@ -4,7 +4,7 @@
 
 namespace ron
 {
-enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Right, Left, Monitor, Query, Recover };
+enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Monitor = 6, Query, Recover };
 
 inline bool fast_sim_requested(int argc, char *argv[])
 {
@@ -33,15 +33,13 @@ inline Session select_session(int argc, char *argv[])
 	if (argc == 3 && !strcmp(argv[2], "confirm")) {
 		if (!strcmp(argv[1], "recover")) { return Session::Recover; }
 		if (!strcmp(argv[1], "hardware")) { return Session::Hardware; }
-		if (!strcmp(argv[1], "bench-right")) { return Session::Right; }
-		if (!strcmp(argv[1], "bench-left")) { return Session::Left; }
 	}
 	return Session::Off;
 }
 
 inline bool can_write(Session s)
 {
-	return s == Session::Hardware || s == Session::Right || s == Session::Left;
+	return s == Session::Hardware;
 }
 
 inline bool telemetry(Session s)
@@ -54,12 +52,10 @@ inline bool compatible(Session s, int enable, int shadow)
 	switch (s) {
 	case Session::Sim: return true;
 	case Session::Shadow: return enable == 0 && shadow == 1;
-	case Session::Hardware: return enable == 1 && shadow == 0;
+	case Session::Hardware: return (enable == 0 || enable == 1) && shadow == 0;
 	case Session::Monitor:
 	case Session::Query:
-	case Session::Recover:
-	case Session::Left:
-	case Session::Right: return enable == 0 && shadow == 0;
+	case Session::Recover: return enable == 0 && shadow == 0;
 	default: return false;
 	}
 }

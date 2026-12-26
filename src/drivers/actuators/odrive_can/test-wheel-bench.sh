@@ -26,7 +26,7 @@ template<class T> T constrain(T v, T lo, T hi) {return std::clamp(v,lo,hi);}
 struct actuator_test_s {
 	enum { ACTION_DO_CONTROL=1, FUNCTION_MOTOR1=101 };
 	uint64_t timestamp;
-	unsigned function;
+	uint16_t function;
 	float value;
 	unsigned action,timeout_ms;
 };
@@ -42,6 +42,21 @@ struct Queue {
 		return true;
 	}
 };
+enum class OutputFunction { Motor1=101, Motor2=102, MotorMax=112, Servo1=201, ServoMax=215 };
+struct actuator_motors_s { unsigned reversible_flags; };
+struct actuator_servos_trim_s { enum { NUM_CONTROLS=15 }; float trim[15]; };
+struct FunctionMotors { static void updateValues(unsigned,float,float *v,int) { *v=*v*2-1; } };
+namespace uORB { struct Subscription: Queue { template<class T> bool copy(T *) {return false;} }; }
+#define ORB_ID(topic)
+#define PWM_OUTPUT_MAX_CHANNELS 16
+static uint64_t hrt_elapsed_time(const uint64_t *t) {return clock_us-*t;}
+namespace time_literals { constexpr uint64_t operator""_ms(unsigned long long n) {return n*1000;} }
+CPP
+native=../../../lib/mixer_module/actuator_test
+sed -n '/^class ActuatorTest/,$p' "$native.hpp" | sed 's/^private:/public:/' >>"$work/bench.cpp"
+sed -n '/^using namespace time_literals/,$p' "$native.cpp" >>"$work/bench.cpp"
+cat >>"$work/bench.cpp" <<'CPP'
+#undef ORB_ID
 template<class T> struct Param { T v; T get() const {return v;} };
 #ifdef TEST_DRIVE_BOUNDARY
 #include "DriveBoundaryTest.hpp"
@@ -62,14 +77,17 @@ struct ODriveCAN {
 #endif
 	enum class DriverState {Disarmed, WaitingForClosedLoop, Active, FaultLatched};
 	DriverState _state{DriverState::Disarmed};
-	ron::Session _session{ron::Session::Right};
+	ron::Session _session{ron::Session::Hardware};
 	ron::Bench _bench{};
 	static constexpr unsigned AxisCount = 2;
 	bool _revoked{};
 	ron::DriveLink _link[2]{};
 	void service_links(uint64_t);
 	void stop_once();
-	Queue _test_sub, _parameter_update_sub;
+	static constexpr OutputFunction WheelFunctions[2]{OutputFunction::Motor1,OutputFunction::Motor2};
+	ActuatorTest _wheel_test{WheelFunctions};
+	ActuatorTest::SingleMotor _single{};
+	Queue _parameter_update_sub;
 	bool configuration_changed() { return _parameter_update_sub.updated(); }
 	struct Axis {
 		Heartbeat heartbeat{};
@@ -108,7 +126,7 @@ struct ODriveCAN {
 	void enter_fault(const char *,uint8_t=1);
 	void bench(uint64_t,bool,bool,uint64_t);
 	void refresh() {for(auto &a:_axes) a.encoder_timestamp=a.heartbeat_timestamp=clock_us;}
-	void command(unsigned motor) {_test_sub.data.push_back({clock_us,101+motor,1.f,1,100});}
+	void command(unsigned motor) {_wheel_test._actuator_test_sub.data.push_back({clock_us,uint16_t(101+motor),1.f,1,100});}
 	void check_idle() const {
 		assert(tx.size()>=4);
 		for(unsigned i=0;i<2;i++) {
@@ -141,7 +159,7 @@ int main() {
 		d.refresh();
 		if(scenario==6) d.drop=bad;
 		d.service_links(clock_us);
-		if(scenario!=6) assert(d.tx.size()==2);
+		assert(d.tx.empty());
 		if(scenario==0 || scenario==1 || scenario==7) d.enter_fault("controller absent",11);
 		const bool healthy_stop=scenario==0 || scenario==7;
 		unsigned polls[2]{},stops[2]{};
@@ -191,9 +209,10 @@ int main() {
 	}
 	// Shared ODrive with one reply slot. Drop one reply or all replies
 	// on the selected axis. Verify the original deadline remains binding.
+	for (auto session : {ron::Session::Recover, ron::Session::Hardware, ron::Session::Query})
 	for (unsigned bad : {0u, 1u}) for (bool silent : {false, true}) {
 		ODriveCAN d;
-		d._session = ron::Session::Recover;
+		d._session = session;
 		for (auto &a : d._axes) { a.heartbeat.axis_state = 1; }
 		unsigned queries[2]{};
 		uint64_t last = 0, first = 0;
@@ -201,9 +220,10 @@ int main() {
 			clock_us = 1000000 + 4000 * tick;
 			d.refresh();
 			d.service_links(clock_us);
-			assert(d.tx.size() <= 1);
+			if (!d._revoked) assert(d.tx.size() <= 1);
 			for (const auto &q : d.tx) {
-				assert(q.remote_request && command(q.id) == Command::GetMotorError);
+				if (!q.remote_request) { assert(silent && session == ron::Session::Hardware && d._revoked); continue; }
+				assert(command(q.id) == Command::GetMotorError);
 				assert(clock_us - last >= 12000);
 				last = clock_us;
 				const auto i = node_id(q.id);
@@ -275,22 +295,30 @@ int main() {
 	for(unsigned wheel:{0u,1u}) {
 		ODriveCAN d;
 		clock_us=1000000;
-		d._session=wheel?ron::Session::Left:ron::Session::Right;
-		d._bench.motor=wheel+1;
+		d._link[0].replies=d._link[1].replies=1;
 		d._bench.opened=clock_us-4000;
 		for(auto &a:d._axes) a.heartbeat.axis_state=1;
 		d.refresh();d.command(wheel);
-		for(int i=0;i<4;i++) {
+		for(int i=0;i<11;i++) {
 			auto blocked=d;
 			if(i==0) blocked._param_watchdog_ms.v=0;
 			if(i==1) blocked._param_bal_shdw.v=1;
 			if(i==2) blocked._param_balance.v=1;
-			if(i==3) blocked._test_sub.skip=1;
+			if(i==3) blocked._wheel_test._actuator_test_sub.skip=1;
+			auto &request=blocked._wheel_test._actuator_test_sub.data.front();
+			if(i==4) request.value=0;
+			if(i==5) request.value=NAN;
+			if(i==6) request.timeout_ms=0;
+			if(i==7) request.timestamp++;
+			if(i==8) blocked.command(1-wheel);
+			if(i==9) blocked._link[wheel].replies=0;
+			if(i==10) request.function=103;
 			blocked.bench(clock_us,true,false,4000);
 			assert(blocked._bench.phase==3);
 			blocked.check_idle();
 		}
 		d.bench(clock_us,true,false,4000);
+		assert(d._bench.motor==wheel+1);
 		assert(d._bench.phase==1 && d.tx.size()==7);
 		assert(node_id(d.tx.back().id)==wheel && d.tx.back().data[0]==8);
 		d._axes[wheel].heartbeat.axis_state=8;
@@ -333,6 +361,15 @@ int main() {
 			bad.refresh();bad.command(wheel);bad.bench(clock_us,true,false,4000);
 			assert(bad._bench.phase==3);
 			bad.check_idle();
+		}
+		for(int i=0;i<3;i++) {
+			auto stop=d;
+			if(i==0) {stop.command(wheel);stop._wheel_test._actuator_test_sub.data.back().action=0;}
+			if(i==1) {clock_us+=100000;stop.refresh();stop.command(wheel);}
+			if(i==2) {stop._bench.started=clock_us-1000000;stop.command(wheel);}
+			stop.bench(clock_us,true,false,4000);
+			assert(stop._revoked && stop._bench.phase==3);
+			stop.check_idle();
 		}
 	}
 }

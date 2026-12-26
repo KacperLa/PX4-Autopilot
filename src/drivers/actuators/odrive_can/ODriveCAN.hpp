@@ -145,7 +145,14 @@ private:
 	ron::Bench _bench{};
 	ron::WheelJournal _journal{};
 	uint32_t _sequence{};
+#ifdef RON_UNIFIED
+	uint8_t _battery_axis{};
+	static constexpr OutputFunction WheelFunctions[2]{OutputFunction::Motor1, OutputFunction::Motor2};
+	ActuatorTest _wheel_test{WheelFunctions};
+	ActuatorTest::SingleMotor _single{};
+#else
 	uORB::Subscription _test_sub{ORB_ID(actuator_test)};
+#endif
 	uORB::Publication<actuator_outputs_s> _debug_pub{ORB_ID(actuator_outputs_debug)};
 	void diagnostics(hrt_abstime now, bool safe);
 	ron::DriveDetail _detail[2]{};

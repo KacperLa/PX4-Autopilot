@@ -37,7 +37,10 @@ if(PX4_BOARD_LABEL STREQUAL "balance" OR PX4_BOARD_LABEL STREQUAL "ron")
             ${CMAKE_CURRENT_SOURCE_DIR}/balance.rs -o ${balance_object}
         DEPENDS balance.rs mixer.rs bench.rs hil.rs odometry.rs VERBATIM)
     set_source_files_properties(${balance_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    target_sources(drivers__actuators__odrive_can PRIVATE Balance.cpp ${balance_object})
+    target_sources(drivers__actuators__odrive_can PRIVATE Balance.cpp)
+    if(PX4_BOARD_LABEL STREQUAL "balance")
+        target_sources(drivers__actuators__odrive_can PRIVATE ${balance_object})
+    endif()
     target_compile_definitions(drivers__actuators__odrive_can PRIVATE RON_BALANCE)
 endif()
 
@@ -45,7 +48,7 @@ if(PX4_BOARD_LABEL STREQUAL "ron")
     px4_add_module(
         MODULE modules__ron_controller
         MAIN ron_controller
-        SRCS Controller.cpp
+        SRCS Controller.cpp ${balance_object}
     )
     target_compile_definitions(modules__ron_controller PRIVATE RON_BALANCE)
     px4_add_module(

@@ -34,7 +34,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 	const bool disarmed = ron::disarmed(now, armed, status);
 	if (disarmed) { _saw_disarm = true; }
 	const bool transient = _detail[0].trip || _detail[1].trip;
-	if (_bench.motor) {
+	if (_session == ron::Session::Hardware && !_param_balance.get()) {
 		const auto elapsed = now - _balance_tick;
 		_balance_tick = now;
 		bench(now, disarmed && ron::test_allowed(armed, status), transient, elapsed);
@@ -46,6 +46,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		t.left_speed = _axes[1].encoder.velocity_turns_s * _param_left_sign.get();
 		t.fault = _fault_id;
 		log_outputs(now, t);
+		diagnostics(now, false);
 		publish_snapshot(now);
 		report_feedback(now, false);
 		return;
@@ -94,6 +95,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		t.fault = _fault_id;
 		if (_revoked) { t.phase = 6; t.valid = false; }
 		log_outputs(now, t);
+		diagnostics(now, false);
 	}
 	diagnostics(now, false);
 	publish_snapshot(now);

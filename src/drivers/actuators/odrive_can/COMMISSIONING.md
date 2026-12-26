@@ -159,8 +159,10 @@ actuator_outputs_debug (right then left). NaN denotes no accepted write.
 command_mode 1 is motor Nm and 2 is motor turns/s. The legacy sent fields are
 software state only. Queue success does not prove delivery or measured torque.
 
-On the balance build only, a manually selected bench-right or bench-left
-start argument grants a single test window for Motor 1 or Motor 2 respectively.
+On the unified Ron build the hardware session uses PX4 Commander and
+ActuatorTest. Motor 1 selects right and Motor 2 selects left. Leave
+the balance controller and mixer stopped for a velocity test. The legacy
+balance-only build retains its per-wheel startup arguments.
 No persistent parameter grants this authority. Use only after independent
 review, with the robot restrained, wheels clear, a physical cutoff, verified
 ODrive watchdog and current limits, validated motor configuration and all

@@ -5,6 +5,7 @@ for (int test = 0; test < 16; ++test) {
 	d._session = ron::Session::Hardware;
 	d._session_id = clock_us - 50000;
 	d._state = ODriveCAN::DriverState::Active;
+	d._param_balance.v = 1;
 	d._param_control_mode.v = int(ControlMode::Torque);
 	d._param_max_torque.v = 2;
 	d._param_torque_slew.v = 100;

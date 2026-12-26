@@ -27,7 +27,7 @@ int main()
 
 			for (unsigned i = 0; i < 2; ++i) {
 				auto &link = links[i];
-				const auto action = link.step(now, encoder, encoder, true, true, links[1 - i].spaced(now), true);
+				const auto action = link.step(now, encoder, encoder, true, true, links[1 - i].spaced(now));
 				if (action == Link::Action::Isolate) {
 					link.isolated = true;
 					++trips;

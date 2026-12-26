@@ -186,6 +186,27 @@ void ODriveCAN::log_outputs(hrt_abstime now, ron_balance_trace_s &t)
 void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt)
 {
 	using namespace odrive_can;
+#ifdef RON_UNIFIED
+	if (_revoked) { return; }
+	_single.opened = _bench.opened;
+	const int lease_ms = _param_command_timeout_ms.get();
+	_single.max_timeout_ms = lease_ms >= 40 && lease_ms <= 200 ? lease_ms : 0;
+	_wheel_test.update(AxisCount, 0.f, &_single);
+	if (_single.rejected || now < _bench.opened || now - _bench.opened >= 30000000
+	    || (_bench.started && (!_wheel_test.inTestMode() || now - _bench.started >= 1000000))) {
+		_bench.phase = 3;
+		_bench.stop = _single.rejected ? 3 : 1;
+		stop_once();
+		return;
+	}
+	if (!_wheel_test.inTestMode()) { return; }
+
+	float output[AxisCount]{};
+	_wheel_test.overrideValues(output, AxisCount);
+	_bench.motor = _single.function - int(OutputFunction::Motor1) + 1;
+	_bench.value = output[_bench.motor - 1];
+	if (!_bench.started) { _bench.started = now; }
+#endif
 	const unsigned i = _bench.motor - 1;
 	const unsigned other = 1 - i;
 	const auto node = configured_node(i);
@@ -217,6 +238,26 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 			  && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
 			  && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000);
 	_detail[0].trip = _detail[1].trip = false;
+#ifdef RON_UNIFIED
+	// PX4 owns the request and release. The drive must first acknowledge
+	// closed loop before it may receive nonzero velocity.
+	uint32_t action = 0;
+	if (!safe || !_link[0].replies || !_link[1].replies) {
+		_bench.stop = 4;
+	} else if (_state == DriverState::Disarmed && both_idle) {
+		action = 1;
+	} else if ((_state == DriverState::WaitingForClosedLoop || _state == DriverState::Active) && closed) {
+		action = 2;
+	} else if (_state != DriverState::WaitingForClosedLoop || !both_idle || now - _bench.started >= 300000) {
+		_bench.stop = 5;
+	}
+	if (_bench.stop) {
+		_bench.phase = 3;
+		enter_fault("actuator test interlock", 10);
+		return;
+	}
+	if (action) { _bench.phase = action; }
+#else
 	actuator_test_s request{};
 
 	for (unsigned n = 0; n < 16 && _test_sub.updated(); ++n) {
@@ -234,6 +275,7 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 	}
 
 	const uint32_t action = ron::ron_test_step(&_bench, now, safe && !_test_sub.updated(), both_idle, closed);
+#endif
 	bool ok = true;
 
 	if (action == 1) {
@@ -257,14 +299,7 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 
 	} else if (action == 0 && _bench.started) {
 		ok = transmit(set_input_velocity(node, 0.f));
-#ifdef RON_UNIFIED
-	} else if (action == 3) {
-		if (_bench.stop >= 4) {
-			enter_fault("bench safety or feedback failure", 10);
-		} else {
-			stop_once();
-		}
-#else
+#ifndef RON_UNIFIED
 	} else if (_state == DriverState::Active || _state == DriverState::WaitingForClosedLoop
 		   || now - _last_idle_command >= IdleRepeatUs) {
 		ok = send_zero_and_idle();

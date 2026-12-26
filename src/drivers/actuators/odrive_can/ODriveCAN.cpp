@@ -107,7 +107,11 @@ int ODriveCAN::init()
 		return PX4_ERROR;
 	}
 	_session_id = hrt_absolute_time();
-	if (_session == ron::Session::Shadow || _session == ron::Session::Hardware) {
+	if (_session == ron::Session::Hardware && !_param_balance.get()) {
+		if (_param_control_mode.get() != int32_t(odrive_can::ControlMode::Velocity)) { return PX4_ERROR; }
+		_bench.opened = _session_id;
+
+	} else if (_session == ron::Session::Shadow || _session == ron::Session::Hardware) {
 		_registered = _command_sub.registerCallback();
 
 		if (!_registered) { return PX4_ERROR; }
@@ -690,18 +694,16 @@ void ODriveCAN::service_links(hrt_abstime now)
 			 || _session == ron::Session::Recover)) { return; }
 
 	bool failed[AxisCount]{};
-	const bool diagnostic = _session == ron::Session::Query || _session == ron::Session::Recover;
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		auto &link = _link[i];
 		const auto &axis = _axes[i];
 		const bool idle = axis.heartbeat.axis_state == static_cast<uint8_t>(AxisState::Idle);
 		const bool idle_required = _revoked || _state == DriverState::Disarmed
 					   || _state == DriverState::FaultLatched || (_bench.motor && _bench.motor != i + 1);
-		// Space the two axes on the shared dual-axis board in diagnostic
-		// sessions. Always evaluate both safety deadlines even without a slot.
-		const bool slot = !diagnostic || _link[1 - i].spaced(now);
+		// One schedule across all CAN writers. Check deadlines even when another axis owns the slot.
+		const bool slot = _link[1 - i].spaced(now);
 		const auto action = link.step(now, axis.heartbeat_timestamp, axis.encoder_timestamp, idle, idle_required,
-					      slot, diagnostic);
+					      slot);
 		if (action == Action::Isolate) {
 			failed[i] = true;
 		} else if (action == Action::Query &&
@@ -900,11 +902,21 @@ void ODriveCAN::Run()
 #ifdef RON_BALANCE
 void ODriveCAN::report_feedback(hrt_abstime now, bool poll_bus)
 {
+#ifdef RON_UNIFIED
+	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs / 2
+	    && _link[0].confirmed(now) && _link[1].confirmed(now)
+	    && _link[0].spaced(now) && _link[1].spaced(now)) {
+		transmit(odrive_can::get_bus_voltage_current(configured_node(_battery_axis)));
+		_battery_axis ^= 1;
+		_last_battery_request = now;
+	}
+#else
 	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs) {
 		transmit(odrive_can::get_bus_voltage_current(configured_node(0)));
 		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
 		_last_battery_request = now;
 	}
+#endif
 
 	if (now - _last_feedback >= CommandPeriodUs) {
 		_last_feedback = now;
@@ -985,7 +997,6 @@ int ODriveCAN::task_spawn(int argc, char *argv[])
 		print_usage("explicit session required");
 		return PX4_ERROR;
 	}
-	const uint8_t motor = session == ron::Session::Right ? 1 : session == ron::Session::Left ? 2 : 0;
 #else
 	uint8_t motor = 0;
 	if (argc == 2 && !strcmp(argv[1], "bench-right")) { motor = 1; }
@@ -1000,9 +1011,10 @@ int ODriveCAN::task_spawn(int argc, char *argv[])
 #ifdef RON_UNIFIED
 		instance->_session = session;
 		instance->_fast_dma = ron::fast_sim_requested(argc, argv);
-#endif
+#else
 		instance->_bench.motor = motor;
 		instance->_bench.opened = hrt_absolute_time();
+#endif
 #endif
 		desc.object.store(instance);
 		desc.task_id = task_id_is_work_queue;
@@ -1042,11 +1054,11 @@ watchdog timeout; CANSimple 0.5.6 cannot read or configure that value.
 
 Normal stop and PX4 failsafe behavior sends zero followed by AXIS_STATE_IDLE.
 Communication or health failures latch until PX4 is disarmed. Balance builds require explicit
-start recover confirm for an explicit idle-only clear, or bench-right or bench-left for a one-shot actuator test.
+start recover confirm for an explicit idle-only clear, or use PX4 actuator tests on the disarmed hardware output.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
 #ifdef RON_UNIFIED
-	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | recover confirm | sim [fast-dma] | shadow | hardware confirm | bench-right confirm | bench-left confirm");
+	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | recover confirm | sim [fast-dma] | shadow | hardware confirm");
 #else
 	PRINT_MODULE_USAGE_COMMAND("start");
 #endif
