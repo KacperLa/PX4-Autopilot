@@ -222,13 +222,12 @@ State 1 is idle and 8 is closed loop. Flags identify the affected subsystem
 from the heartbeat. Bit masks include their raw hex values and names for
 legacy ODrive 0.5.6. Controller flag bit 7 means trajectory complete.
 Temperature readings are unavailable over this CAN protocol, although
-overtemperature errors are decoded. Voltage and current are DC bus readings,
-which can be shared by both axes. Do not add them together.
+overtemperature errors are decoded. Voltage and current columns are reserved and marked unavailable.
+Use the power module battery status for pack voltage and current.
 
 Heartbeat and cyclic CAN reports are received while balancing. Configure
 cyclic motor, encoder and controller errors on the drives for detailed live
-coverage. Fresh detail expires after 600 ms and bus values after 500 ms.
-Normal battery requests continue after successful active control updates.
+coverage. Fresh detail expires after 600 ms.
 Additional polling only runs disarmed with two fresh idle axes. Any CAN
 request can feed this firmware's watchdog. Test watchdog expiry independently.
 RX counts matching CAN frames, TX counts successful writes, RX errors cover

@@ -236,58 +236,16 @@ void ODriveCAN::receive_frames()
 #endif
 		if (motion != odrive_can::MotionFrame::Other) { continue; }
 
-		if (odrive_can::parse_bus_voltage_current(frame, axis.bus)) {
-			if (PX4_ISFINITE(axis.bus.voltage_v)) {
-				axis.bus_timestamp = now;
-
-			} else {
-				axis.bus_timestamp = 0;
-			}
-
 #ifdef RON_BALANCE
-		} else {
-			const bool detail = _detail[axis_index].receive(now, frame);
+		const bool detail = _detail[axis_index].receive(now, frame);
 #ifdef RON_UNIFIED
-			if (detail && odrive_can::command(frame.id) == odrive_can::Command::GetMotorError) {
-				_link[axis_index].reply(now);
-			}
+		if (detail && odrive_can::command(frame.id) == odrive_can::Command::GetMotorError) {
+			_link[axis_index].reply(now);
+		}
 #else
-			(void)detail;
+		(void)detail;
 #endif
 #endif
-		}
-	}
-}
-
-void ODriveCAN::publish_battery(hrt_abstime now)
-{
-	// Both controllers report the same DC bus; average valid reports to avoid
-	// publishing duplicate battery instances for the two axes.
-	float voltage_sum = 0.f;
-	float current_sum = 0.f;
-	unsigned count = 0;
-	unsigned current_count = 0;
-	const hrt_abstime timeout = 500'000;
-	for (const Axis &axis : _axes) {
-		if (axis.bus_timestamp != 0 && now - axis.bus_timestamp <= timeout) {
-			voltage_sum += axis.bus.voltage_v;
-			if (PX4_ISFINITE(axis.bus.current_a)) {
-				current_sum += axis.bus.current_a;
-				++current_count;
-			}
-			++count;
-		}
-	}
-	if (count > 0) {
-		_battery.setConnected(true);
-		_battery.updateVoltage(voltage_sum / count);
-
-		if (current_count > 0) {
-			_battery.updateCurrent(current_sum / current_count);
-		}
-		_battery.updateAndPublishBatteryStatus(now);
-	} else {
-		_battery.setConnected(false);
 	}
 }
 
@@ -804,7 +762,6 @@ void ODriveCAN::monitor()
 		_last_feedback = stamp;
 		publish_feedback(stamp);
 		publish_esc_status(stamp);
-		publish_battery(stamp);
 	}
 
 }
@@ -841,7 +798,7 @@ void ODriveCAN::Run()
 			const auto now = hrt_absolute_time();
 			service_links(now);
 			diagnostics(now, false);
-			report_feedback(now, false);
+			report_feedback(now);
 		}
 		return;
 	}
@@ -888,18 +845,11 @@ void ODriveCAN::Run()
 #else
 	balance();
 	update_odometry();
-	report_feedback(now, _state == DriverState::Active && _last_control_update == _balance_tick);
+	report_feedback(now);
 #endif
 #else
-	const bool poll_bus = true;
-	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs) {
-		transmit(odrive_can::get_bus_voltage_current(configured_node(0)));
-		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
-		_last_battery_request = now;
-	}
 	publish_feedback(now);
 	publish_esc_status(now);
-	publish_battery(now);
 	_mixing_output.update();
 
 	if (_parameter_update_sub.updated() && !_mixing_output.armed().armed) {
@@ -913,29 +863,12 @@ void ODriveCAN::Run()
 }
 
 #ifdef RON_BALANCE
-void ODriveCAN::report_feedback(hrt_abstime now, bool poll_bus)
+void ODriveCAN::report_feedback(hrt_abstime now)
 {
-#ifdef RON_UNIFIED
-	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs / 2
-	    && _link[0].confirmed(now) && _link[1].confirmed(now)
-	    && _link[0].spaced(now) && _link[1].spaced(now)) {
-		transmit(odrive_can::get_bus_voltage_current(configured_node(_battery_axis)));
-		_battery_axis ^= 1;
-		_last_battery_request = now;
-	}
-#else
-	if (poll_bus && now - _last_battery_request >= BatteryRequestPeriodUs) {
-		transmit(odrive_can::get_bus_voltage_current(configured_node(0)));
-		transmit(odrive_can::get_bus_voltage_current(configured_node(1)));
-		_last_battery_request = now;
-	}
-#endif
-
 	if (now - _last_feedback >= CommandPeriodUs) {
 		_last_feedback = now;
 		publish_feedback(now);
 		publish_esc_status(now);
-		publish_battery(now);
 	}
 
 }
@@ -983,9 +916,7 @@ int ODriveCAN::print_status()
 		PX4_INFO("axis %u node %u: state %u error 0x%08" PRIx32 ", heartbeat %" PRIu64 " us ago",
 			 i, configured_node(i), _axes[i].heartbeat.axis_state, _axes[i].heartbeat.axis_error,
 			 _axes[i].heartbeat_timestamp ? hrt_elapsed_time(&_axes[i].heartbeat_timestamp) : 0);
-		PX4_INFO("axis %u bus: %.2f V, %.2f A, response %" PRIu64 " us ago", i,
-			 (double)_axes[i].bus.voltage_v, (double)_axes[i].bus.current_a,
-			 _axes[i].bus_timestamp ? hrt_elapsed_time(&_axes[i].bus_timestamp) : 0);
+
 	}
 
 #ifdef RON_BALANCE

@@ -61,7 +61,6 @@ enum class Command : uint8_t {
 	SetLimits = 0x0f,
 	GetIq = 0x14,
 	ResetOdrive = 0x16,
-	GetBusVoltageCurrent = 0x17,
 	ClearErrors = 0x18,
 	GetControllerError = 0x1d,
 };
@@ -105,11 +104,6 @@ struct Heartbeat {
 struct EncoderEstimates {
 	float position_turns{0.f};
 	float velocity_turns_s{0.f};
-};
-
-struct BusVoltageCurrent {
-	float voltage_v{0.f};
-	float current_a{NAN};
 };
 
 static constexpr uint16_t make_id(uint8_t node_id, Command command)
@@ -202,26 +196,6 @@ inline bool parse_encoder_estimates(const Frame &frame, EncoderEstimates &estima
 
 	estimates.position_turns = get_le<float>(&frame.data[0]);
 	estimates.velocity_turns_s = get_le<float>(&frame.data[4]);
-	return true;
-}
-
-inline Frame get_bus_voltage_current(uint8_t node)
-{
-	// Legacy 0.5.x firmware names this Get_Vbus_Voltage and expects an RTR
-	// with DLC 4. Newer firmware replies with an additional current float.
-	Frame frame{make_id(node, Command::GetBusVoltageCurrent), 4, {}};
-	frame.remote_request = true;
-	return frame;
-}
-
-inline bool parse_bus_voltage_current(const Frame &frame, BusVoltageCurrent &value)
-{
-	if (command(frame.id) != Command::GetBusVoltageCurrent || (frame.length != 4 && frame.length != 8)) {
-		return false;
-	}
-
-	value.voltage_v = get_le<float>(&frame.data[0]);
-	value.current_a = frame.length == 8 ? get_le<float>(&frame.data[4]) : NAN;
 	return true;
 }
 

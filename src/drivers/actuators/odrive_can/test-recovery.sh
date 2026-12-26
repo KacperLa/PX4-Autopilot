@@ -30,8 +30,7 @@ struct ODriveCAN {
     struct { int get() const {return 300;} } _param_heartbeat_timeout_ms;
     struct Axis {
         odrive_can::Heartbeat heartbeat{};
-        odrive_can::BusVoltageCurrent bus{};
-        uint64_t heartbeat_timestamp{}, encoder_timestamp{}, bus_timestamp{};
+        uint64_t heartbeat_timestamp{}, encoder_timestamp{};
     } _axes[2];
     ron::DriveDetail _detail[2]{};
     ron::DriveLink _link[2]{};
@@ -97,10 +96,14 @@ int main(){
             d.hb(0);d.hb(1);
             if(n==300 || n==700) d._details_requested=true;
             d.tick();
+            for(unsigned i:{0u,1u}) {
+                assert(!(d._diag.valid[i]&16) && d._diag.bus_ms[i]==UINT16_MAX);
+                assert(std::isnan(d._diag.voltage[i]) && std::isnan(d._diag.current[i]));
+            }
             if(n<300) assert(!d.details);
-            if(n==699) assert(d.details==(mode==ron::Session::Monitor ? 0u:6u));
+            if(n==699) assert(d.details==(mode==ron::Session::Monitor ? 0u:4u));
         }
-        assert(!d.clears && d.details==(mode==ron::Session::Monitor ? 0u:12u));
+        assert(!d.clears && d.details==(mode==ron::Session::Monitor ? 0u:8u));
     }
     for(unsigned side:{0u,1u}) for(unsigned fault:{2048u,256u,0x80000000u}){
         ODriveCAN d;

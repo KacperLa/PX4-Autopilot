@@ -73,7 +73,7 @@ struct ODriveCAN {
 	void publish_snapshot(uint64_t);
 	void log_outputs(uint64_t, ron_balance_trace_s &) {}
 	void diagnostics(uint64_t, bool) {}
-	void report_feedback(uint64_t, bool) {}
+	void report_feedback(uint64_t) {}
 #endif
 	enum class DriverState {Disarmed, WaitingForClosedLoop, Active, FaultLatched};
 	DriverState _state{DriverState::Disarmed};

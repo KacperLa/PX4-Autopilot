@@ -57,7 +57,6 @@
 #endif
 
 #include <lib/mixer_module/mixer_module.hpp>
-#include <lib/battery/battery.h>
 #include <px4_platform_common/module.h>
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
@@ -87,17 +86,14 @@ private:
 	static constexpr unsigned AxisCount{2};
 	static constexpr uint64_t CommandPeriodUs{20'000};
 	static constexpr uint64_t IdleRepeatUs{100'000};
-	static constexpr uint64_t BatteryRequestPeriodUs{100'000};
 	static constexpr uint64_t ClosedLoopEntryTimeoutUs{1'000'000};
 
 	using DriverState = ron::DriverState;
 	struct Axis {
 		odrive_can::Heartbeat heartbeat{};
 		odrive_can::EncoderEstimates encoder{};
-		odrive_can::BusVoltageCurrent bus{};
 		hrt_abstime heartbeat_timestamp{0};
 		hrt_abstime encoder_timestamp{0};
-		hrt_abstime bus_timestamp{0};
 		float applied_setpoint{0.f};
 	};
 
@@ -139,14 +135,13 @@ private:
 	ron::Odometry _odom{};
 	uORB::Publication<ron_odometry_s> _odom_pub{ORB_ID(ron_odometry)};
 #endif
-	void report_feedback(hrt_abstime now, bool poll_bus);
+	void report_feedback(hrt_abstime now);
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
 	ron::Bench _bench{};
 	ron::WheelJournal _journal{};
 	uint32_t _sequence{};
 #ifdef RON_UNIFIED
-	uint8_t _battery_axis{};
 	bool _details_requested{};
 	hrt_abstime _details_until{};
 	static constexpr OutputFunction WheelFunctions[2]{OutputFunction::Motor1, OutputFunction::Motor2};
@@ -205,7 +200,6 @@ private:
 	void enter_fault(const char *reason, uint8_t code = 7);
 	void publish_feedback(hrt_abstime now);
 	void publish_esc_status(hrt_abstime now);
-	void publish_battery(hrt_abstime now);
 	float slew(unsigned axis, float target, float rate, hrt_abstime now);
 	uint8_t configured_node(unsigned axis) const;
 
@@ -213,7 +207,6 @@ private:
 	uORB::Subscription _parameter_update_sub{ORB_ID(parameter_update)};
 	uORB::Publication<wheel_encoders_s> _wheel_encoders_pub{ORB_ID(wheel_encoders)};
 	uORB::Publication<esc_status_s> _esc_status_pub{ORB_ID(esc_status)};
-	Battery _battery{1, this, CommandPeriodUs, battery_status_s::SOURCE_POWER_MODULE};
 
 	Axis _axes[AxisCount]{};
 	DriverState _state{DriverState::Disarmed};
@@ -222,7 +215,6 @@ private:
 	hrt_abstime _last_output_update{0};
 	hrt_abstime _state_transition_timestamp{0};
 	hrt_abstime _last_idle_command{0};
-	hrt_abstime _last_battery_request{0};
 	uint16_t _esc_counter{0};
 	uint32_t _tx_error_count{0};
 	uint32_t _tx_write_error_count{0};

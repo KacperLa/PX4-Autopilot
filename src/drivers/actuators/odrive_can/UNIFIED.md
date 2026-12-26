@@ -178,11 +178,11 @@ the 12 ms preceding the 100 ms due time. This aims for the work tick after
 an encoder batch. The timestamp is the software receive time. The first
 poll can wait up to 12 ms after obtaining a slot. If no gap appears,
 use the next available slot at the due time. In idle query and recovery sessions, `odrive_can details` requests one
-six-frame sweep of encoder errors, controller errors and bus readings.
+four-frame sweep of encoder and controller errors on both axes.
 The driver waits for both health replies and a gap after the last request,
 spaces reads by at least 50 ms and expires the sweep in one second.
 No continuous detail polling runs at idle. Missing detail stays unknown.
-Active battery supervision continues during normal balancing. If a reply
+PX4 gets battery data from the power module. The driver never requests bus voltage or publishes battery status. If a reply
 is missing, allow one repeat only for an idle axis with fresh feedback.
 Look for a gap from 32 ms, falling back at 44 ms, strictly inside the
 original response window. Driver status groups requests by encoder age

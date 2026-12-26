@@ -48,7 +48,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		log_outputs(now, t);
 		diagnostics(now, false);
 		publish_snapshot(now);
-		report_feedback(now, false);
+		report_feedback(now);
 		return;
 	}
 
@@ -100,5 +100,5 @@ void ODriveCAN::service_motion(hrt_abstime now)
 	diagnostics(now, false);
 	publish_snapshot(now);
 	_detail[0].trip = _detail[1].trip = false;
-	report_feedback(now, _state == DriverState::Active && current);
+	report_feedback(now);
 }

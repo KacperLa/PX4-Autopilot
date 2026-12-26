@@ -98,7 +98,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 			Command::GetMotorError,
 #endif
 			Command::GetEncoderError,
-			Command::GetControllerError, Command::GetBusVoltageCurrent};
+			Command::GetControllerError};
 		const auto cmd = commands[_poll_index / 2];
 		const uint8_t node = configured_node(_poll_index % 2);
 		_poll_index = (_poll_index + 1) % (2 * (sizeof(commands) / sizeof(commands[0])));
@@ -106,8 +106,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		if (!_poll_index) { _details_until = 0; }
 #endif
 		_last_detail_request = now;
-		transmit(cmd == Command::GetBusVoltageCurrent ? get_bus_voltage_current(node)
-			 : Frame{make_id(node, cmd), 8, {}, true});
+		transmit(Frame{make_id(node, cmd), 8, {}, true});
 	}
 
 	if (_fault_id && !_diag.fault) {
@@ -140,12 +139,12 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		_diag.axis_error[i] = a.heartbeat.axis_error;
 		_diag.heartbeat_ms[i] = ron::age_ms(now, a.heartbeat_timestamp);
 		_diag.encoder_ms[i] = ron::age_ms(now, a.encoder_timestamp);
-		_diag.bus_ms[i] = ron::age_ms(now, a.bus_timestamp);
-		_diag.voltage[i] = a.bus.voltage_v;
-		_diag.current[i] = a.bus.current_a;
+		// Preserve the diagnostic wire layout. Only PX4's power module reports battery data.
+		_diag.bus_ms[i] = UINT16_MAX;
+		_diag.voltage[i] = NAN;
+		_diag.current[i] = NAN;
 		_diag.valid[i] = (hb_timeout >= 50 && hb_timeout <= 300
-				  && ron::fresh(now, a.heartbeat_timestamp, hb_timeout * 1000) ? 8 : 0)
-				 | (ron::fresh(now, a.bus_timestamp, 500000) ? 16 : 0);
+				  && ron::fresh(now, a.heartbeat_timestamp, hb_timeout * 1000) ? 8 : 0);
 
 		for (unsigned j = 0; j < 3; ++j) {
 			if (ron::fresh(now, d.stamp[j], 600000)) { _diag.valid[i] |= 1u << j; }

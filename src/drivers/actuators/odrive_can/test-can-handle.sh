@@ -78,8 +78,7 @@ struct ODriveCAN {
 	struct Axis {
 		odrive_can::Heartbeat heartbeat{};
 		odrive_can::EncoderEstimates encoder{};
-		odrive_can::BusVoltageCurrent bus{};
-		uint64_t heartbeat_timestamp{}, encoder_timestamp{}, bus_timestamp{};
+		uint64_t heartbeat_timestamp{}, encoder_timestamp{};
 		float applied_setpoint{};
 	} _axes[2];
 	bool disarmed{true};
@@ -105,7 +104,6 @@ cat >> "$work/test.cpp" <<'CPP'
 	unsigned published{};
 	void publish_feedback(uint64_t) { ++published; }
 	void publish_esc_status(uint64_t) {}
-	void publish_battery(uint64_t) {}
 	void receive_frames();
 	void monitor();
 	bool send_zero_and_idle();
@@ -147,7 +145,7 @@ cat >> "$work/test.cpp" <<'CPP'
 	for (int i = 0; i < 2; ++i) {
 		assert(driver.open_can());
 		assert(driver.transmit(frame));
-		auto rtr = odrive_can::get_bus_voltage_current(0);
+		odrive_can::Frame rtr{3,4,{},true};
 		assert(driver.transmit(rtr));
 		rtr.length = 8;
 		assert(driver.transmit(rtr));
@@ -187,7 +185,7 @@ cat >> "$work/test.cpp" <<'CPP'
 	assert(driver.open_can() && last_access == O_RDONLY);
 	assert(!driver.transmit(frame));
 	assert(!driver.transmit(odrive_can::set_input_velocity(0, .1f)));
-	assert(!driver.transmit(odrive_can::get_bus_voltage_current(0)));
+	assert(!driver.transmit({3,8,{},true}));
 	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
 	driver.close_can();
 	assert(writes == 7 && opens == 4 && closes == 4);
@@ -225,11 +223,10 @@ cat >> "$work/test.cpp" <<'CPP'
 				const bool allowed = session != ron::Session::Monitor && rtr && id < 64
 					&& (cmd == 3 || cmd == 4 || cmd == 0x1d);
 				assert(driver.transmit({uint16_t(id), 8, {}, rtr}) == allowed);
-				const bool voltage = session != ron::Session::Monitor && rtr && id < 64 && cmd == 0x17;
-				assert(driver.transmit({uint16_t(id), 4, {}, rtr}) == voltage);
+				assert(!driver.transmit({uint16_t(id), 4, {}, rtr}));
 			}
 		}
-		assert(writes == before + (session != ron::Session::Monitor ? 8 : 0));
+		assert(writes == before + (session != ron::Session::Monitor ? 6 : 0));
 		for (unsigned id = 0; id < 2048; ++id) {
 			assert(!driver.transmit({uint16_t(id), 0, {}, false}));
 			driver._clear_window = true;

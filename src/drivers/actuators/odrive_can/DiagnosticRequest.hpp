@@ -20,8 +20,6 @@ inline bool diagnostic_request(const odrive_can::Frame &f, uint8_t right, uint8_
 	case Command::GetEncoderError:
 	case Command::GetControllerError:
 		return f.length == 8;
-	case Command::GetBusVoltageCurrent:
-		return f.length == 4;
 	default:
 		return false;
 	}
