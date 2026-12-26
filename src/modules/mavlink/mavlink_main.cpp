@@ -2328,7 +2328,7 @@ Mavlink::configure_streams_to_default(const char *configure_single_stream)
 		}
 	};
 
-#ifdef RON_BALANCE_LINK
+#ifdef RON_UNIFIED
 	if (_protocol == Protocol::SERIAL && strcmp(_device_name, CONFIG_BOARD_SERIAL_TEL1) == 0) {
 		configure_stream_local("RON_BALANCE", 10.f);
 	}

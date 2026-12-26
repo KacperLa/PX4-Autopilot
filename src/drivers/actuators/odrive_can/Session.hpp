@@ -85,7 +85,7 @@ struct QuietWindow {
 	}
 };
 
-// The receiver owns the Rust simulation state. Never carry it across driver
+// The receiver owns the simulation protocol epoch. Never carry it across driver
 // lifetimes, an authority loss or a quiet link. Step zero explicitly resets it.
 struct SimulationEpoch {
 	uint32_t generation{};

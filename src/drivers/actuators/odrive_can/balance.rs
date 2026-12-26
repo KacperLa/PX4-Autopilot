@@ -2,8 +2,6 @@
 //! PX4 body axes are forward/right/down. Axes are ordered right, left.
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(not(ron_hil))]
-mod bench;
 pub mod odometry;
 #[cfg(ron_hil)]
 pub mod hil;

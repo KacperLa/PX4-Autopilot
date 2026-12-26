@@ -5,9 +5,14 @@
 // RVC1 = sample + four fixed CANSimple slots (11-bit LE id, eight bytes).
 // RVO1 = controller reply + first cause and raw axis error per side.
 extern "C" void ron_hil_step(uint32_t *, const uint32_t *, uint32_t *);
-extern "C" uint32_t ron_advisory(uint32_t *, const uint32_t *, const uint32_t *);
+extern "C" uint32_t ron_advisory(uint32_t *, const uint32_t *, const uint32_t *, float, float, int32_t, int32_t);
 namespace ron
 {
+struct WheelGeometry {
+	float radius, track;
+	int32_t right_sign, left_sign;
+};
+
 struct VirtualDrive {
 	struct Wheel {
 		odrive_can::Heartbeat heartbeat{};
@@ -22,11 +27,15 @@ struct VirtualDrive {
 
 	void step(uint32_t *state, uint8_t *packet)
 	{
-		step(state, packet, ron_hil_step);
+		// Local regression fixture only.
+		step(packet, [state](const uint32_t *input, uint32_t *output) {
+			ron_hil_step(state, input, output);
+			return WheelGeometry{.0885f, .235f, 1, -1};
+		});
 	}
 
 	template<typename Dispatch>
-	void step(uint32_t *state, uint8_t *packet, Dispatch dispatch)
+	void step(uint8_t *packet, Dispatch dispatch)
 	{
 		using namespace odrive_can;
 		uint32_t input[13], output[10];
@@ -65,8 +74,9 @@ struct VirtualDrive {
 			memcpy(&input[7 + i], &w.encoder.velocity_turns_s, sizeof(float));
 		}
 		if (cause[0] || cause[1]) { input[12] = 1; }
-		dispatch(state, input, output);
-		output[5] |= ron_advisory(dwell, input, output);
+		const auto geometry = dispatch(input, output);
+		output[5] |= ron_advisory(dwell, input, output, geometry.radius, geometry.track,
+					  geometry.right_sign, geometry.left_sign);
 		memcpy(packet, output, sizeof(output));
 		memcpy(packet, "RVO1", 4);
 		memcpy(packet + 40, cause, sizeof(cause));

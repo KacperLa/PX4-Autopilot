@@ -1,3 +1,21 @@
+// The same numeric setpoint has different units in a bench and a torque session.
+{
+	ODriveCAN d;
+	d._axes[0].applied_setpoint = .125f;
+	d._axes[1].applied_setpoint = -.25f;
+	d.publish_snapshot(1000000);
+	const auto &w = d._feedback_pub.sample;
+	assert(w.command_mode == 2 && w.applied_turns_s[0] == .125f && w.applied_turns_s[1] == -.25f);
+	assert(w.applied_nm[0] == 0 && w.applied_nm[1] == 0);
+	d._param_balance.v = 1;
+	d._param_control_mode.v = int(ControlMode::Torque);
+	d.publish_snapshot(1004000);
+	assert(w.command_mode == 1 && w.applied_nm[0] == .125f && w.applied_nm[1] == -.25f);
+	assert(w.applied_turns_s[0] == 0 && w.applied_turns_s[1] == 0);
+	d._session = ron::Session::Shadow;
+	d.publish_snapshot(1008000);
+	assert(!w.command_mode && !w.applied_nm[0] && !w.applied_turns_s[1]);
+}
 // Feed both encoders through the production publication path. The raw
 // speed spike must survive even when position implies a slower speed.
 {
@@ -87,6 +105,7 @@ for (int test = 0; test < 16; ++test) {
 	case 15: d._axes[0].encoder_timestamp -= 30001; break;
 	}
 	d.service_motion(clock_us);
+	assert(d.diagnostic_calls == 1);
 	assert(d._feedback_pub.sample.session == d._session_id);
 	if (!test) {
 		assert(!d._revoked && d.tx.size() == 2);

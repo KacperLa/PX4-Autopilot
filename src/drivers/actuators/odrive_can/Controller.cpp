@@ -1,4 +1,6 @@
+#include "BalanceTuning.hpp"
 #include "Stage.hpp"
+#include <uORB/topics/ron_sim_reply.h>
 #include "ControlStages.hpp"
 #include "DriveState.hpp"
 #include "Session.hpp"
@@ -47,6 +49,12 @@ private:
 	uint8_t _fault_id{}, _reset_counter{};
 	bool _pending{}, _saw_disarm{};
 	uint64_t _sim_stamp{};
+	uint32_t _generation{};
+	uORB::Publication<ron_sim_reply_s> _sim_result{ORB_ID(ron_sim_reply)};
+	void submit();
+	void simulate(const ron_control_sample_s &sample);
+	void reply(BalanceOutput out, uint32_t trip, uint32_t warnings, const BalanceTerms &terms);
+
 	void balance();
 	void enter_fault(const char *, uint8_t code)
 	{
@@ -91,10 +99,11 @@ private:
 	hrt_abstime _tick_start{};
 	uORB::Subscription _cg_sub{ORB_ID(ron_balance_cg)};
 	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
+	ron::BalanceTuning _tuning{this};
 	DEFINE_PARAMETERS(
+		(ParamFloat<px4::params::ODRV_OD_RADIUS>) _param_radius,
+		(ParamFloat<px4::params::ODRV_OD_TRACK>) _param_track,
 		(ParamInt<px4::params::ODRV_BAL_SHDW>) _param_bal_shdw,
-		(ParamInt<px4::params::ODRV_BAL_SAT>) _param_bal_sat,
-		(ParamInt<px4::params::ODRV_BAL_RUN>) _param_bal_run,
 		(ParamFloat<px4::params::ODRV_CG_LEAD>) _param_cg_lead,
 		(ParamFloat<px4::params::ODRV_CG_FF>) _param_cg_ff,
 		(ParamFloat<px4::params::ODRV_EXT_V>) _param_ext_v,
@@ -103,21 +112,9 @@ private:
 		(ParamFloat<px4::params::ODRV_CG_MAX>) _param_cg_max,
 		(ParamFloat<px4::params::ODRV_CG_SLEW>) _param_cg_slew,
 		(ParamInt<px4::params::ODRV_CG_TMO>) _param_cg_tmo,
-		(ParamFloat<px4::params::ODRV_BAL_TILT>) _param_tilt,
-		(ParamFloat<px4::params::ODRV_BAL_RATE>) _param_rate_limit,
 		(ParamInt<px4::params::ODRV_BAL_DWELL>) _param_dwell,
 		(ParamInt<px4::params::ODRV_BAL_EN>) _param_balance,
-		(ParamFloat<px4::params::ODRV_BAL_KP>) _param_kp,
-		(ParamFloat<px4::params::ODRV_BAL_KD>) _param_kd,
-		(ParamFloat<px4::params::ODRV_BAL_KV>) _param_kv,
-		(ParamFloat<px4::params::ODRV_BAL_KY>) _param_ky,
-		(ParamFloat<px4::params::ODRV_BAL_TRIM>) _param_trim,
-		(ParamFloat<px4::params::ODRV_BAL_VMAX>) _param_speed_limit,
-		(ParamInt<px4::params::ODRV_BAL_DIR_R>) _param_right_sign,
-		(ParamInt<px4::params::ODRV_BAL_DIR_L>) _param_left_sign,
 		(ParamInt<px4::params::ODRV_CTRL_MODE>) _param_control_mode,
-		(ParamFloat<px4::params::ODRV_MAX_TRQ>) _param_max_torque,
-		(ParamFloat<px4::params::ODRV_SLEW_TRQ>) _param_torque_slew,
 		(ParamInt<px4::params::ODRV_CMD_TMO>) _param_command_timeout_ms,
 		(ParamInt<px4::params::ODRV_HB_TMO>) _param_heartbeat_timeout_ms,
 		(ParamInt<px4::params::ODRV_FB_TMO>) _param_feedback_timeout_ms,
@@ -146,31 +143,47 @@ void RonController::Run()
 	const auto now = hrt_absolute_time();
 	ron_control_sample_s sample{};
 	const bool injected = _sim.update(&sample);
-	if (ron_sim_generation()) {
+	const auto generation = ron_sim_generation();
+
+	if (_generation != generation) {
 		_pending = false;
+		_generation = generation;
 		_w = {};
-		if (injected && sample.timestamp > _sim_stamp && ron::fresh(now, sample.timestamp, 3999)) {
-			_sim_stamp = sample.timestamp;
-			_effort.publish(ron::Controller::step(sample));
-		}
-		return;
+		_guard = {};
+		_shadow = {};
+		if (generation) { updateParams(); }
 	}
+
 	if (_pending) {
+		if (!mixed && generation && !injected && ron::fresh(now, _cycle.now, 3999)) { return; }
 		_pending = false;
 		if (!mixed || demand.timestamp != _cycle.now || !ron::fresh(now, demand.timestamp, 3999)
 		    || (demand.valid && !ron::bounded_demand(_cycle.in, demand.right, demand.left))) {
-			fail_cycle();
+			if (generation) { reply({}, 3, 0, {}); }
+			else { fail_cycle(); }
 			return;
 		}
 		finish_cycle(_cycle, {demand.right, demand.left}, demand.valid);
 		return;
 	}
+
+	if (generation) {
+		if (injected && sample.generation == generation && sample.timestamp > _sim_stamp
+		    && ron::fresh(now, sample.timestamp, 3999)) {
+			_sim_stamp = sample.timestamp;
+			simulate(sample);
+		}
+		return;
+	}
+
 	if (mixed || injected) { return; }
 
 	// The controller's own periodic wakeup samples the latest physical state.
 	ron_drive_feedback_s w{};
 	if (!_feedback.copy(&w) || !ron::fresh(now, w.timestamp, 8000) || !w.session
 	    || (w.mode != uint8_t(ron::Session::Hardware) && w.mode != uint8_t(ron::Session::Shadow))) { return; }
+	// Velocity bench commands belong to ActuatorTest and never enter torque control.
+	if (w.command_mode == uint8_t(odrive_can::ControlMode::Velocity)) { return; }
 	if (w.session != _w.session) {
 		updateParams();
 		_dwell = {};
@@ -227,10 +240,11 @@ void RonController::balance()
 	const int mode = _param_cg_mode.get();
 	const auto authority = ron::authority(_param_balance.get(), _param_bal_shdw.get());
 	const bool shadow = disarmed && authority == ron::Authority::Shadow;
+	BalanceInput in = _tuning.input();
 	const bool cg_valid = _cg.limits(_param_cg_lead.get(), _param_cg_ff.get(),
 					_param_ext_v.get(), _param_ext_y.get())
-			      && _param_cg_ff.get() <= _param_max_torque.get() * 0.25f
-			      && _param_ext_v.get() <= _param_speed_limit.get() * 0.5f
+			      && _param_cg_ff.get() <= in.limit * 0.25f
+			      && _param_ext_v.get() <= in.speed_limit * 0.5f
 			      && ron::Compensation::configured(mode, _param_cg_max.get(), _param_cg_slew.get(),
 			      _param_cg_tmo.get());
 
@@ -248,18 +262,18 @@ void RonController::balance()
 	const float norm = q.norm_squared();
 	const bool valid_q = ron::finite_float(norm) && norm > 0.99f && norm < 1.01f;
 	const matrix::Eulerf euler(valid_q ? q : matrix::Quatf(1.f, 0.f, 0.f, 0.f));
-	BalanceInput in{};
-	in.lean = -euler.theta();
-	in.roll = euler.phi();
-	in.rate = -rates.xyz[1];
-	in.roll_rate = rates.xyz[0];
-	in.yaw_rate = rates.xyz[2];
-	in.right = _w.turns_s[0];
-	in.left = _w.turns_s[1];
+	ron_control_sample_s obs{};
+	obs.lean = -euler.theta();
+	obs.roll = euler.phi();
+	obs.rate = -rates.xyz[1];
+	obs.roll_rate = rates.xyz[0];
+	obs.yaw_rate = rates.xyz[2];
+	obs.right = _w.turns_s[0];
+	obs.left = _w.turns_s[1];
 
 	if (active && request.timestamp > _active_since && ron::fresh(now, request.timestamp, 100000)) {
-		in.speed_sp = request.speed_turns_s;
-		in.yaw_sp = request.yaw_rate;
+		obs.speed_sp = request.speed_turns_s;
+		obs.yaw_sp = request.yaw_rate;
 	}
 
 	// Local requests retain priority, including an explicit zero request.
@@ -267,38 +281,19 @@ void RonController::balance()
 		in.reaction = _cg.reaction;
 
 		if (shadow || !(request.timestamp > _active_since && ron::fresh(now, request.timestamp, 100000))) {
-			in.speed_sp = _cg.speed;
-			in.yaw_sp = _cg.yaw;
+			obs.speed_sp = _cg.speed;
+			obs.yaw_sp = _cg.yaw;
 		}
 	}
 
-	in.kp = _param_kp.get();
-	in.kd = _param_kd.get();
-	in.kv = _param_kv.get();
-	in.ky = _param_ky.get();
-	in.trim = _param_trim.get();
-	in.limit = _param_max_torque.get();
-	in.slew = _param_torque_slew.get();
-	in.speed_limit = _param_speed_limit.get();
-	in.right_sign = _param_right_sign.get();
-	in.left_sign = _param_left_sign.get();
-	in.prev_right = _w.applied_nm[0];
-	in.prev_left = _w.applied_nm[1];
-	in.dt = static_cast<float>(elapsed) * 1e-6f;
-	in.active = active || shadow;
-	in.cg = shadow ? _cg.target : _cg.applied;
-
-	if (shadow) {
-		in.prev_right = _shadow.right;
-		in.prev_left = _shadow.left;
-	}
-	in.tilt = _param_tilt.get();
-	in.rate_limit = _param_rate_limit.get();
+	obs.cg = shadow ? _cg.target : _cg.applied;
+	const BalanceOutput previous = shadow ? _shadow : BalanceOutput{_w.applied_nm[0], _w.applied_nm[1]};
+	in = ron::assemble(in, obs, previous, elapsed, active || shadow);
 
 	const bool enabled = authority == ron::Authority::Balance;
-	const int sat_ms = _param_bal_sat.get();
-	const int run_ms = _param_bal_run.get();
-	const bool protections = sat_ms >= 100 && sat_ms <= 2000 && run_ms >= 60 && run_ms <= 500;
+	const int sat_ms = _tuning.saturation_ms();
+	const int run_ms = _tuning.runaway_ms();
+	const bool protections = _tuning.protections();
 	const bool settings = protections && cg_valid && _w.configured
 				&& _param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Torque)
 				&& _param_command_timeout_ms.get() >= 40 && _param_watchdog_ms.get() <= 500
@@ -312,18 +307,84 @@ void RonController::balance()
 		return;
 	}
 
-	_pending = true;
-	ron_control_sample_s sample_msg{};
-	sample_msg.timestamp = now;
-	ron::copy_sample(sample_msg, in);
+	submit();
+}
 
-	if (!_effort.publish(ron::Controller::step(sample_msg))) { fail_cycle(); }
+void RonController::simulate(const ron_control_sample_s &sample)
+{
+	if (sample.sequence == 0) {
+		_shadow = {};
+		_guard = {};
+	}
+
+	_cycle = {};
+	_cycle.now = sample.timestamp;
+	_cycle.elapsed = 4000; // Lockstep model time, independent of UART scheduling.
+	_cycle.active = sample.sequence != 0;
+	_cycle.sat_ms = _tuning.saturation_ms();
+	_cycle.run_ms = _tuning.runaway_ms();
+	_cycle.protections = _tuning.protections();
+	_cycle.in = ron::assemble(_tuning.input(), sample, _shadow, _cycle.elapsed, _cycle.active);
+
+	if (!_cycle.protections) { reply({}, 3, 0, {}); return; }
+	submit();
+}
+
+void RonController::submit()
+{
+	_pending = true;
+	if (!_effort.publish(ron::Controller::step(_cycle.in, _cycle.now))) {
+		_pending = false;
+		if (_generation) { reply({}, 3, 0, {}); }
+		else { fail_cycle(); }
+	}
+}
+
+void RonController::reply(BalanceOutput out, uint32_t trip, uint32_t warnings, const BalanceTerms &terms)
+{
+	if (!_generation || _generation != ron_sim_generation()) { return; }
+	_shadow = trip ? BalanceOutput{} : out;
+	ron_sim_reply_s r{};
+	r.timestamp = _cycle.now;
+	r.generation = _generation;
+	r.right = _shadow.right;
+	r.left = _shadow.left;
+	r.trip = trip;
+	r.warnings = warnings;
+	r.terms[0] = terms.p;
+	r.terms[1] = terms.d;
+	r.terms[2] = terms.v;
+	r.terms[3] = terms.turn;
+	r.radius = _param_radius.get();
+	r.track = _param_track.get();
+	r.right_sign = _cycle.in.right_sign;
+	r.left_sign = _cycle.in.left_sign;
+	_sim_result.publish(r);
 }
 
 void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool valid)
 {
 	const auto &[in, attitude, rates, now, elapsed, mode, sat_ms, run_ms, original_gate,
 		     active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings] = cycle;
+	const bool configured = enabled && settings;
+	const bool upright = valid_q && valid;
+	const bool evaluated = valid && protections && (_generation || ((active || shadow) && feedback && valid_q && cg_valid));
+	BalanceTerms terms{};
+	uint32_t warnings{};
+
+	if (evaluated) {
+		warnings = ron_guard(&in, &_guard, &terms, static_cast<uint32_t>(elapsed), sat_ms, run_ms);
+
+	} else {
+		_guard = {};
+	}
+
+	if (_generation) {
+		const uint32_t trip = !evaluated ? 3u : ((warnings & 12u) ? 4u : 0u);
+		reply(out, trip, warnings, terms);
+		return;
+	}
+
 	actuator_armed_s armed{};
 	vehicle_status_s status{};
 	_armed_sub.copy(&armed);
@@ -338,19 +399,6 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 		fail_cycle();
 		return;
 	}
-	const bool configured = enabled && settings;
-	const bool upright = valid_q && valid;
-	const bool evaluated = (active || shadow) && feedback && upright && cg_valid && protections;
-	BalanceTerms terms{};
-	uint32_t warnings{};
-
-	if (evaluated) {
-		warnings = ron_guard(&in, &_guard, &terms, static_cast<uint32_t>(elapsed), sat_ms, run_ms);
-
-	} else {
-		_guard = {};
-	}
-
 	_shadow = (shadow && evaluated) ? out : BalanceOutput{};
 	const bool both_idle = _w.both_idle;
 	if (disarmed) {

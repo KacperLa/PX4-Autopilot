@@ -9,6 +9,8 @@ cat > "$work/test.cpp" <<'CPP'
 #include "Session.hpp"
 #include "DriveLink.hpp"
 #include "DiagnosticRequest.hpp"
+#include "DriveDiagnostics.hpp"
+#include "WheelJournal.hpp"
 #include <cassert>
 #include <deque>
 #include <cmath>
@@ -73,6 +75,9 @@ struct ODriveCAN {
 	ron::DriveLink _link[2]{};
 	void service_links(uint64_t) {}
 	uint8_t configured_node(unsigned n) const { return n; }
+	ron::WheelJournal _journal{};
+	ron::DriveDetail _detail[2]{};
+	struct { unsigned rx_errors{}, tx_frames{}; } _diag;
 	unsigned _rx_frame_count{};
 	static constexpr unsigned AxisCount = 2;
 	struct Axis {
@@ -99,7 +104,7 @@ cat >> "$work/test.cpp" <<'CPP'
 
 	uint64_t _last_feedback{}, _last_idle_command{};
 	static constexpr uint64_t CommandPeriodUs = 20000;
-	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (_session == ron::Session::Recover && !_config_changed));}
+	void diagnostics(uint64_t, bool clear_allowed) {assert(clear_allowed == (disarmed && _session == ron::Session::Recover && !_config_changed));}
 	void publish_snapshot(uint64_t) {}
 	unsigned published{};
 	void publish_feedback(uint64_t) { ++published; }
@@ -122,22 +127,27 @@ cat >> "$work/test.cpp" <<'CPP'
 #define write test_write
 CPP
 sed -n '/^void ODriveCAN::receive_frames()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
-cat >> "$work/test.cpp" <<'CPP'
-#ifdef RON_UNIFIED
-CPP
 sed -n '/^bool ODriveCAN::configuration_changed()/,/^}/p; /^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
-echo '#endif' >> "$work/test.cpp"
 sed -n '/^bool ODriveCAN::open_can()/,/^}/p; /^void ODriveCAN::close_can()/,/^}/p; /^bool ODriveCAN::transmit(/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main() {
 	ODriveCAN driver;
-#ifdef RON_UNIFIED
 CPP
 for name in $params; do
     echo "{ ODriveCAN d; d.$name.live = 1; d._parameter_update_sub.pending = true; assert(d.configuration_changed()); }"
 done >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
-#endif
+	{
+		ODriveCAN d;
+		d._session = ron::Session::Sim;
+		d._param_node_left.live = 5;
+		d._param_watchdog_ms.live = 250;
+		d._parameter_update_sub.pending = true;
+		assert(!d.configuration_changed());
+		d._param_radius.live = 1;
+		d._parameter_update_sub.pending = true;
+		assert(d.configuration_changed());
+	}
 	auto frame = odrive_can::set_input_torque(0, 0.f);
 	fail_open = true;
 	assert(!driver.open_can() && !driver.transmit(frame));
@@ -154,7 +164,6 @@ cat >> "$work/test.cpp" <<'CPP'
 		assert(!driver.transmit(frame));
 	}
 	assert(opens == 2 && closes == 2 && writes == 6);
-#ifdef RON_UNIFIED
 	for (auto mode : {ron::Session::Sim, ron::Session::Off}) {
 		driver._session = mode;
 		assert(!driver.open_can());
@@ -261,10 +270,7 @@ cat >> "$work/test.cpp" <<'CPP'
 		driver._revoked = false;
 		driver.close_can();
 	}
-#endif
 }
 CPP
 g++ -std=c++17 -Wall -Wextra -Werror -I. "$work/test.cpp" -o "$work/test"
 "$work/test"
-g++ -std=c++17 -DRON_UNIFIED -Wall -Wextra -Werror -I. "$work/test.cpp" -o "$work/unified"
-"$work/unified"

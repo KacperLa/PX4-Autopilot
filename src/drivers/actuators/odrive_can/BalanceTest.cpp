@@ -421,20 +421,12 @@ TEST(WheelBench, RejectsCommanderInhibits)
 	EXPECT_FALSE(ron::test_allowed(a,s));
 }
 
-TEST(WheelBench, RustLeaseAndCppLayoutAgree)
+TEST(BalanceGate, EncoderControlDeadline)
 {
-	ron::Bench b{};
-	b.opened = 100;
-	b.motor = 2;
-	ron::ron_test_request(&b, 110, 99, 2, 1.f, 100);
-	EXPECT_EQ(ron::ron_test_step(&b, 110, 1, 1, 0), 0u);
-	ron::ron_test_request(&b, 111, 111, 2, 0.25f, 100);
-	EXPECT_EQ(ron::ron_test_step(&b, 111, 1, 1, 0), 1u);
-	EXPECT_EQ(ron::ron_test_step(&b, 120, 1, 0, 1), 2u);
-	EXPECT_FLOAT_EQ(b.value, 0.25f);
-	EXPECT_EQ(b.phase, 2);
-	EXPECT_EQ(ron::ron_test_step(&b, 100111, 1, 0, 1), 3u);
-	EXPECT_EQ(b.stop, 1);
+	EXPECT_TRUE(ron::encoder_fresh(now, now - 30000));
+	EXPECT_FALSE(ron::encoder_fresh(now, now - 30001));
+	EXPECT_FALSE(ron::encoder_fresh(now, now + 1));
+	EXPECT_FALSE(ron::feedback_valid(now, now, now, now, now - 30001, 4000));
 }
 
 #include "Session.hpp"

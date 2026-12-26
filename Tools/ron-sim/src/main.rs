@@ -497,6 +497,9 @@ fn main() -> Result<()> {
                 trace.push((r, us, background, profile, 4 * requests.len() as u32));
                 replies += 1;
             }
+            if let Some(budget) = bench.as_mut() {
+                budget.episode(trace.iter().map(|row| row.4), 4 * requests.len() as u32);
+            }
             let wall = start.elapsed().as_secs_f64();
             let cpu = process_cpu()?.saturating_sub(cpu_start).as_secs_f64();
             let mut count = 0u32;

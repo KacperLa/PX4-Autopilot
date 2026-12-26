@@ -19,24 +19,23 @@ Set GTEST_ROOT to the prefix containing include and lib if installed privately.
 ```sh
 rustup target add thumbv7em-none-eabihf
 src/drivers/actuators/odrive_can/test-balance.sh
-make -j4 px4_fmu-v5_balance
+make -j4 px4_fmu-v5_ron
 ```
 
 On Ron Core, source /opt/px4/.venv/bin/activate and ~/.cargo/env first.
 The local GTEST_ROOT is /opt/px4/odrive-test/gtest/usr.
-The resulting build/px4_fmu-v5_balance/px4_fmu-v5_balance.px4 has board ID 50.
+The resulting build/px4_fmu-v5_ron/px4_fmu-v5_ron.px4 has board ID 50.
 A shallow checkout may show v0.0.0. Verify the embedded Git revision and
 target before deployment. No build or test command uploads firmware.
 
 ## Architecture
 
-The dedicated balance build shares the ODrive NuttX configuration. Its CAN
-driver owns both axes in one scheduled PX4 work item. There is no dependency
-on a Jetson control loop. The normal ODrive rover build retains its mixer.
-Normal balance operation ignores mixer and actuator-test requests.
-The separate bench session accepts bounded actuator tests only. Other PX4 output devices must be isolated separately.
+Ron uses a single application for simulation, shadow and physical operation.
+See [Unified sessions](UNIFIED.md) for the input and output boundaries.
+The driver owns both CAN axes. PX4 ActuatorTest operates only in a disarmed
+velocity bench session. Isolate other PX4 output devices separately.
 
-Balance.cpp samples estimator attitude, body rates and raw encoder feedback.
+Controller.cpp samples estimator attitude, body rates and raw encoder feedback.
 The requested interval is 4 ms. The driver publishes ordinary feedback at
 50 Hz. The interval and scheduling jitter still need measurement under load.
 The Rust object uses no standard library or allocator. It implements local
@@ -62,10 +61,9 @@ state feedback with no position integral. Wheel drift remains possible.
 
 ## Inhibits and measurement plan
 
-Keep motor power isolated for configuration and inspection. Both ODRV_ENABLE
-(rover startup) and ODRV_BAL_EN (control permission) default off. Parameters
+Keep motor power isolated for configuration and inspection. Select the driver session explicitly. ODRV_BAL_EN defaults off. Parameters
 are read while disarmed. Do not rely on parameter edits as an emergency stop.
-A matching rover airframe must start rc.rover. Use odrive_can status to see
+Use odrive_can status to see
 driver state, faults, peak tick interval, encoder ages and the last applied
 commands. Check vehicle_attitude and vehicle_angular_velocity with listener.
 
@@ -259,8 +257,7 @@ Only use on a trusted isolated link. The tool requires a recent disarmed
 heartbeat. PX4 independently checks commander state, inhibits, two fresh
 idle heartbeats, an existing error, matching nodes and the latest report
 timestamp. On the unified build, use the dedicated recovery session in UNIFIED.md.
-It issues one board-wide write. The legacy dedicated build issues one
-write per node. Neither automatically retries.
+Recovery issues a single board-wide write without automatic retries.
 Result 1 means submitted, 2 means both idle heartbeats subsequently read
 healthy, 3 refused, 4 write failure and 5 unconfirmed. A timeout or partial
 write leaves the state uncertain. Verify both drives before any further

@@ -36,6 +36,8 @@
 #include <cerrno>
 #include "DiagnosticRequest.hpp"
 #include <cmath>
+#include <cfloat>
+#include <mathlib/mathlib.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -45,7 +47,6 @@
 
 using namespace time_literals;
 
-#ifdef RON_UNIFIED
 // Single writer on the ODrive work queue, read by the MAVLink receiver.
 // Only a generation token crosses the boundary. No live driver pointer.
 extern "C" void ron_sim_dma_fast(bool fast);
@@ -62,43 +63,34 @@ bool ODriveCAN::session_disarmed()
 	vehicle_status_s s{};
 	return _armed_sub.copy(&a) && _status_sub.copy(&s) && ron::disarmed(hrt_absolute_time(), a, s);
 }
-#endif
 
 extern "C" int can_devinit(void);
 
 ModuleBase::Descriptor ODriveCAN::desc{task_spawn, custom_command, print_usage};
 
 ODriveCAN::ODriveCAN() :
-	OutputModuleInterface(MODULE_NAME, px4::wq_configurations::hp_default)
+	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::hp_default), ModuleParams(nullptr)
 {
-	_mixing_output.setMaxTopicUpdateRate(CommandPeriodUs);
 }
 
 ODriveCAN::~ODriveCAN()
 {
-#ifdef RON_UNIFIED
 	__atomic_store_n(&sim_generation, 0u, __ATOMIC_RELEASE);
 	_poll.update(false, _session, true, ron_sim_dma_fast);
-#endif
-#ifdef RON_UNIFIED
 	if (_registered) { _command_sub.unregisterCallback(); }
-#endif
-	_mixing_output.unregister();
 	send_zero_and_idle();
 	close_can();
 }
 
 int ODriveCAN::init()
 {
-#ifdef RON_BALANCE
 	// Ignore retained parameter notifications from before this session.
 	parameter_update_s previous{};
 	_parameter_update_sub.copy(&previous);
 	updateParams();
-#ifdef RON_UNIFIED
-	if (_param_node_right.get() < 0 || _param_node_right.get() >= 63
+	if (_session != ron::Session::Sim && (_param_node_right.get() < 0 || _param_node_right.get() >= 63
 	    || _param_node_left.get() < 0 || _param_node_left.get() >= 63
-	    || _param_node_right.get() == _param_node_left.get()) {
+	    || _param_node_right.get() == _param_node_left.get())) {
 		PX4_ERR("invalid CAN node pair");
 		return PX4_ERROR;
 	}
@@ -121,20 +113,13 @@ int ODriveCAN::init()
 		_generation = ++next_generation;
 		if (!_generation) { _generation = ++next_generation; }
 	}
-#endif
 	ScheduleOnInterval(4000);
-#else
-	updateParams();
-	ScheduleOnInterval(CommandPeriodUs);
-#endif
 	return PX4_OK;
 }
 
 bool ODriveCAN::open_can()
 {
-#ifdef RON_UNIFIED
 	if (_session != ron::Session::Shadow && !ron::telemetry(_session) && !ron::can_write(_session)) { return false; }
-#endif
 	if (can_devinit() != PX4_OK && errno != EEXIST) {
 		PX4_ERR("CAN device initialization failed (%d)", errno);
 		return false;
@@ -142,12 +127,8 @@ bool ODriveCAN::open_can()
 
 	// NuttX can_write reads the per-open reader's msgalign. Only opens
 	// with read access initialize that state. Share one handle for RX/TX.
-#ifdef RON_UNIFIED
 	const int access = (ron::can_write(_session) || ron::telemetry(_session)) ? O_RDWR : O_RDONLY;
 	_fd = ::open("/dev/can0", access | O_NONBLOCK);
-#else
-	_fd = ::open("/dev/can0", O_RDWR | O_NONBLOCK);
-#endif
 
 	if (_fd < 0) {
 		PX4_ERR("opening /dev/can0 failed (%d)", errno);
@@ -192,17 +173,13 @@ void ODriveCAN::receive_frames()
 		}
 
 		if (count < static_cast<ssize_t>(CAN_MSGLEN(0)) || count > static_cast<ssize_t>(sizeof(message))) {
-#ifdef RON_BALANCE
 			++_diag.rx_errors;
-#endif
 			break;
 		}
 
 		if (message.cm_hdr.ch_rtr || message.cm_hdr.ch_id > 0x7ff || message.cm_hdr.ch_dlc > 8
 		    || count < static_cast<ssize_t>(CAN_MSGLEN(message.cm_hdr.ch_dlc))) {
-#ifdef RON_BALANCE
 			++_diag.rx_errors;
-#endif
 			continue;
 		}
 
@@ -229,29 +206,20 @@ void ODriveCAN::receive_frames()
 		++_rx_frame_count;
 
 		const auto motion = odrive_can::receive_motion(axis, frame, now);
-#ifdef RON_BALANCE
 		if (motion == odrive_can::MotionFrame::Heartbeat) {
 			_detail[axis_index].heartbeat(now, axis.heartbeat);
 		}
-#endif
 		if (motion != odrive_can::MotionFrame::Other) { continue; }
 
-#ifdef RON_BALANCE
 		const bool detail = _detail[axis_index].receive(now, frame);
-#ifdef RON_UNIFIED
 		if (detail && odrive_can::command(frame.id) == odrive_can::Command::GetMotorError) {
 			_link[axis_index].reply(now);
 		}
-#else
-		(void)detail;
-#endif
-#endif
 	}
 }
 
 bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 {
-#ifdef RON_UNIFIED
 	const auto destination = odrive_can::node_id(frame.id);
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		if (destination == configured_node(i) && _link[i].isolated) { return false; }
@@ -279,7 +247,6 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 
 		if (_revoked || (!query && !clear)) { return false; }
 	}
-#endif
 	if (odrive_can::node_id(frame.id) >= 63 || _fd < 0 || frame.id > 0x7ff || frame.length > 8) {
 		return false;
 	}
@@ -297,10 +264,8 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 	errno = 0;
 	const ssize_t count = ::write(_fd, &message, length);
 	_last_write_result = count;
-#ifdef RON_BALANCE
 	_journal.record(odrive_can::node_id(frame.id) == configured_node(0) ? 0 : 1, frame,
 			count == static_cast<ssize_t>(length));
-#endif
 
 	if (count != static_cast<ssize_t>(length)) {
 		++_tx_error_count;
@@ -309,9 +274,7 @@ bool ODriveCAN::transmit(const odrive_can::Frame &frame)
 		return false;
 	}
 
-#ifdef RON_BALANCE
 	++_diag.tx_frames;
-#endif
 	return true;
 }
 
@@ -338,9 +301,7 @@ bool ODriveCAN::send_setpoints(float right, float left)
 
 bool ODriveCAN::send_zero_and_idle()
 {
-#ifdef RON_UNIFIED
 	if (!ron::can_write(_session) || _revoked) { return false; }
-#endif
 	if (_fd < 0) {
 		return false;
 	}
@@ -416,11 +377,7 @@ void ODriveCAN::enter_fault(const char *reason, uint8_t code)
 		strncpy(_fault_reason, reason, sizeof(_fault_reason) - 1);
 		_fault_reason[sizeof(_fault_reason) - 1] = '\0';
 		PX4_ERR("fault latched: %s", _fault_reason);
-#ifdef RON_UNIFIED
 		stop_once();
-#else
-		send_zero_and_idle();
-#endif
 	}
 
 	_state = DriverState::FaultLatched;
@@ -436,45 +393,6 @@ float ODriveCAN::slew(unsigned axis, float target, float rate, hrt_abstime now)
 	const float maximum_step = rate * elapsed_s;
 	const float difference = math::constrain(target - _axes[axis].applied_setpoint, -maximum_step, maximum_step);
 	return _axes[axis].applied_setpoint + difference;
-}
-
-bool ODriveCAN::updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs,
-			      unsigned num_control_groups_updated)
-{
-#ifdef RON_BALANCE
-	// Bench requests are handled separately. No ordinary mixer output here.
-	return false;
-#else
-	const hrt_abstime now = hrt_absolute_time();
-	const actuator_armed_s &armed = _mixing_output.armed();
-	const bool actuator_test = _mixing_output.isActuatorTestRunning();
-	const bool motion_allowed = (armed.armed || actuator_test) && !armed.lockdown && !armed.kill && !armed.termination;
-
-	// Actuator test values are supplied by MixingOutput rather than an actuator
-	// control-group subscription. The test subsystem owns its own command
-	// timeout, so consider the command fresh only while test mode is active.
-	if (num_control_groups_updated > 0 || actuator_test) {
-		_last_control_update = now;
-	}
-
-	if (!motion_allowed) {
-		if (_state != DriverState::Disarmed || now - _last_idle_command >= IdleRepeatUs) {
-			send_zero_and_idle();
-		}
-
-		_state = DriverState::Disarmed;
-		strncpy(_fault_reason, "none", sizeof(_fault_reason));
-		_last_output_update = now;
-		return true;
-	}
-
-	if (num_outputs < 2 || !PX4_ISFINITE(outputs[0]) || !PX4_ISFINITE(outputs[1])) {
-		enter_fault("invalid wheel outputs");
-		return true;
-	}
-
-	return drive(now, outputs[0], outputs[1]);
-#endif
 }
 
 bool ODriveCAN::drive(hrt_abstime now, float right_input, float left_input)
@@ -500,12 +418,10 @@ bool ODriveCAN::drive(hrt_abstime now, float right_input, float left_input)
 	}
 
 	if (_state == DriverState::Disarmed) {
-#ifdef RON_UNIFIED
 		if (!_link[0].motion_ready(now) || !_link[1].motion_ready(now)) {
 			enter_fault("unconfirmed drive link", 12);
 			return true;
 		}
-#endif
 		const auto mode = static_cast<odrive_can::ControlMode>(_param_control_mode.get());
 		bool ok = transmit_both(odrive_can::set_controller_mode(configured_node(0), mode),
 					odrive_can::set_controller_mode(configured_node(1), mode));
@@ -549,19 +465,9 @@ bool ODriveCAN::drive(hrt_abstime now, float right_input, float left_input)
 		return true;
 	}
 
-#ifdef RON_BALANCE
 	// Rust already applied torque and slew limits in physical units.
 	const float right = right_input;
 	const float left = left_input;
-#else
-	const float normalized_right = math::constrain((right_input - 1000.f) / 1000.f, -1.f, 1.f);
-	const float normalized_left = math::constrain((left_input - 1000.f) / 1000.f, -1.f, 1.f);
-	const bool velocity_mode = _param_control_mode.get() == static_cast<int32_t>(odrive_can::ControlMode::Velocity);
-	const float limit = velocity_mode ? _param_max_velocity.get() : _param_max_torque.get();
-	const float rate = velocity_mode ? _param_velocity_slew.get() : _param_torque_slew.get();
-	const float right = slew(0, normalized_right * limit, rate, now);
-	const float left = slew(1, normalized_left * limit, rate, now);
-#endif
 
 	if (!send_setpoints(right, left)) {
 		enter_fault("CAN setpoint write failed");
@@ -587,10 +493,8 @@ void ODriveCAN::publish_feedback(hrt_abstime now)
 
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		int sign = 1;
-#ifdef RON_BALANCE
 		sign = i == 0 ? _param_right_sign.get() : _param_left_sign.get();
 		if (sign != 1 && sign != -1) { return; }
-#endif
 		feedback.wheel_angle[i] = _axes[i].encoder.position_turns * M_TWOPI_F * sign;
 		feedback.wheel_speed[i] = _axes[i].encoder.velocity_turns_s * M_TWOPI_F * sign;
 	}
@@ -621,11 +525,7 @@ void ODriveCAN::publish_esc_status(hrt_abstime now)
 		}
 
 		status.esc[i].timestamp = _axes[i].heartbeat_timestamp;
-#ifdef RON_BALANCE
 		status.esc[i].esc_errorcount = _detail[i].count;
-#else
-		status.esc[i].esc_errorcount = _axes[i].heartbeat.axis_error;
-#endif
 		status.esc[i].esc_rpm = static_cast<int32_t>(lroundf(_axes[i].encoder.velocity_turns_s * 60.f));
 		status.esc[i].esc_state = _axes[i].heartbeat.axis_state;
 		status.esc[i].actuator_function = esc_report_s::ACTUATOR_FUNCTION_MOTOR1 + i;
@@ -638,7 +538,6 @@ void ODriveCAN::publish_esc_status(hrt_abstime now)
 	_esc_status_pub.publish(status);
 }
 
-#ifdef RON_UNIFIED
 // A final stop request can feed the watchdog. Never repeat it while waiting
 // for the acknowledgement, and never write to a quarantined node.
 void ODriveCAN::stop_once()
@@ -663,7 +562,7 @@ void ODriveCAN::service_links(hrt_abstime now)
 		pair_idle &= !_link[i].isolated && !_link[i].stopping
 			     && _axes[i].heartbeat.axis_state == uint8_t(AxisState::Idle)
 			     && ron::fresh(now, _axes[i].heartbeat_timestamp, ron::DriveLink::IdleUs)
-			     && ron::fresh(now, _axes[i].encoder_timestamp, 30000);
+			     && ron::encoder_fresh(now, _axes[i].encoder_timestamp);
 	}
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		auto &link = _link[i];
@@ -711,24 +610,28 @@ bool ODriveCAN::configuration_changed()
 
 	// Consume the notification before reading. A concurrent edit stays pending.
 	_config_changed = !_parameter_update_sub.update(&update)
-			  || changed(_param_bal_shdw) || changed(_param_bal_sat)
-			  || changed(_param_bal_run) || changed(_param_cg_lead)
-			  || changed(_param_cg_ff) || changed(_param_ext_v)
-			  || changed(_param_ext_y) || changed(_param_cg_mode)
-			  || changed(_param_cg_max) || changed(_param_cg_slew)
-			  || changed(_param_cg_tmo) || changed(_param_tilt)
-			  || changed(_param_rate_limit) || changed(_param_dwell)
-			  || changed(_param_balance) || changed(_param_kp)
-			  || changed(_param_kd) || changed(_param_kv)
-			  || changed(_param_ky) || changed(_param_trim)
-			  || changed(_param_speed_limit) || changed(_param_radius)
-			  || changed(_param_track) || changed(_param_right_sign)
-			  || changed(_param_left_sign) || changed(_param_node_right)
-			  || changed(_param_node_left) || changed(_param_control_mode)
-			  || changed(_param_max_velocity) || changed(_param_max_torque)
-			  || changed(_param_velocity_slew) || changed(_param_torque_slew)
-			  || changed(_param_command_timeout_ms) || changed(_param_heartbeat_timeout_ms)
-			  || changed(_param_feedback_timeout_ms) || changed(_param_watchdog_ms);
+		|| changed(_param_bal_sat) || changed(_param_bal_run)
+		|| changed(_param_tilt) || changed(_param_rate_limit)
+		|| changed(_param_kp) || changed(_param_kd)
+		|| changed(_param_kv) || changed(_param_ky)
+		|| changed(_param_trim) || changed(_param_speed_limit)
+		|| changed(_param_radius) || changed(_param_track)
+		|| changed(_param_right_sign) || changed(_param_left_sign)
+		|| changed(_param_max_torque) || changed(_param_torque_slew);
+
+	// Physical bus configuration and arming policy do not feed the simulated plant.
+	if (!_config_changed && _session != ron::Session::Sim) {
+		_config_changed = changed(_param_bal_shdw) || changed(_param_cg_lead)
+		|| changed(_param_cg_ff) || changed(_param_ext_v)
+		|| changed(_param_ext_y) || changed(_param_cg_mode)
+		|| changed(_param_cg_max) || changed(_param_cg_slew)
+		|| changed(_param_cg_tmo) || changed(_param_dwell)
+		|| changed(_param_balance) || changed(_param_node_right)
+		|| changed(_param_node_left) || changed(_param_control_mode)
+		|| changed(_param_max_velocity) || changed(_param_velocity_slew)
+		|| changed(_param_command_timeout_ms) || changed(_param_heartbeat_timeout_ms)
+		|| changed(_param_feedback_timeout_ms) || changed(_param_watchdog_ms);
+	}
 
 	if (_config_changed) { PX4_ERR("ODrive configuration changed, restart session"); }
 
@@ -739,11 +642,9 @@ void ODriveCAN::monitor()
 {
 	if (!session_disarmed()) {
 		_revoked = true;
-#ifdef RON_BALANCE
 		if (_session == ron::Session::Recover) {
 			diagnostics(hrt_absolute_time(), false);
 		}
-#endif
 		close_can();
 		return;
 	}
@@ -765,28 +666,23 @@ void ODriveCAN::monitor()
 	}
 
 }
-#endif
 
 void ODriveCAN::Run()
 {
 	if (should_exit()) {
-#ifdef RON_UNIFIED
 		if (_registered) {
 			_command_sub.unregisterCallback();
 			_registered = false;
 		}
-#endif
 		ScheduleClear();
-		_mixing_output.unregister();
 		send_zero_and_idle();
 		close_can();
 		exit_and_cleanup(desc);
 		return;
 	}
 
-#ifdef RON_UNIFIED
 	if (_session == ron::Session::Sim) {
-		if (!session_disarmed()) { _revoked = true; }
+		if (!session_disarmed() || configuration_changed()) { _revoked = true; }
 		_poll.update(_fast_dma, _session, _revoked, ron_sim_dma_fast);
 		__atomic_store_n(&sim_generation, _revoked ? 0u : _generation, __ATOMIC_RELEASE);
 		return;
@@ -807,62 +703,32 @@ void ODriveCAN::Run()
 		_revoked = true;
 		return;
 	}
-#endif
 
 	// NuttX file descriptors are task-group local. Open the CAN character
 	// device from the work queue that performs all subsequent I/O.
 	if (_fd < 0) {
 		if (!open_can()) {
-#ifdef RON_BALANCE
 			ScheduleOnInterval(4000, 500000);
-#else
-			ScheduleDelayed(500_ms);
-#endif
 			return;
 		}
 	}
 
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 	if (ron::telemetry(_session)) {
 		monitor();
 		return;
 	}
-#endif
 	_tick_start = hrt_absolute_time();
 	_journal = {};
-#endif
 	receive_frames();
 	const hrt_abstime now = hrt_absolute_time();
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 	service_links(now);
 	if (_revoked) {
 		diagnostics(now, false);
 		return;
 	}
 	service_motion(now);
-#else
-	balance();
-	update_odometry();
-	report_feedback(now);
-#endif
-#else
-	publish_feedback(now);
-	publish_esc_status(now);
-	_mixing_output.update();
-
-	if (_parameter_update_sub.updated() && !_mixing_output.armed().armed) {
-		parameter_update_s update{};
-		_parameter_update_sub.copy(&update);
-		updateParams();
-	}
-
-	_mixing_output.updateSubscriptions(false);
-#endif
 }
 
-#ifdef RON_BALANCE
 void ODriveCAN::report_feedback(hrt_abstime now)
 {
 	if (now - _last_feedback >= CommandPeriodUs) {
@@ -872,21 +738,16 @@ void ODriveCAN::report_feedback(hrt_abstime now)
 	}
 
 }
-#endif
 
 int ODriveCAN::print_status()
 {
 	ModuleBase::print_status();
-#ifdef RON_UNIFIED
 	if (_config_changed) { PX4_INFO("configuration changed: restart required"); }
 	PX4_INFO("session %u revoked %d sim generation %u", static_cast<unsigned>(_session), static_cast<int>(_revoked), static_cast<unsigned>(ron_sim_generation()));
 	if (_session == ron::Session::Sim) {
 		PX4_INFO("serial DMA poll %u us", _fast_dma && !_revoked ? 500u : 1000u);
 		return PX4_OK;
 	}
-#endif
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 	PX4_INFO("CAN isolated R/L %d %d", (int)_link[0].isolated, (int)_link[1].isolated);
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		const auto &l = _link[i];
@@ -894,9 +755,7 @@ int ODriveCAN::print_status()
 		PX4_INFO("axis %u missed/attempted burst %" PRIu32 "/%" PRIu32 " gap %" PRIu32 "/%" PRIu32 " other %" PRIu32 "/%" PRIu32,
 			 i, l.misses[0], l.attempts[0], l.misses[1], l.attempts[1], l.misses[2], l.attempts[2]);
 	}
-#endif
 	PX4_INFO("bench motor %u phase %u stop %u", _bench.motor, _bench.phase, _bench.stop);
-#endif
 	const char *state = "unknown";
 
 	switch (_state) {
@@ -919,47 +778,35 @@ int ODriveCAN::print_status()
 
 	}
 
-#ifdef RON_BALANCE
 	PX4_INFO("balance target 250 Hz, peak interval %" PRIu64 " us", _peak_interval);
 	PX4_INFO("encoder R/L %.3f %.3f turns/s, age %" PRIu64 " %" PRIu64 " us",
 		 (double)_axes[0].encoder.velocity_turns_s, (double)_axes[1].encoder.velocity_turns_s,
 		 hrt_elapsed_time(&_axes[0].encoder_timestamp), hrt_elapsed_time(&_axes[1].encoder_timestamp));
-	PX4_INFO("balance enabled %d, applied R/L %.3f %.3f Nm", (int)_param_balance.get(),
-		 (double)_axes[0].applied_setpoint, (double)_axes[1].applied_setpoint);
-#else
-	_mixing_output.printStatus();
-#endif
+	const auto now = hrt_absolute_time();
+	const uint64_t link_age = uint64_t(_param_feedback_timeout_ms.get()) * 1000;
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const auto stamp = _axes[i].encoder_timestamp;
+		PX4_INFO("encoder %u link %s, control %s", i, ron::fresh(now, stamp, link_age) ? "fresh" : "stale",
+			 ron::encoder_fresh(now, stamp) ? "fresh" : "stale");
+	}
+	PX4_INFO("balance enabled %d, applied R/L %.3f %.3f %s", (int)_param_balance.get(),
+		 (double)_axes[0].applied_setpoint, (double)_axes[1].applied_setpoint,
+		 _param_balance.get() ? "Nm" : "turns/s");
 	return PX4_OK;
 }
 
 int ODriveCAN::task_spawn(int argc, char *argv[])
 {
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 	const auto session = ron::select_session(argc, argv);
 	if (session == ron::Session::Off) {
 		print_usage("explicit session required");
 		return PX4_ERROR;
 	}
-#else
-	uint8_t motor = 0;
-	if (argc == 2 && !strcmp(argv[1], "bench-right")) { motor = 1; }
-	else if (argc == 2 && !strcmp(argv[1], "bench-left")) { motor = 2; }
-	else if (argc != 1) { return PX4_ERROR; }
-#endif
-#endif
 	auto *instance = new ODriveCAN();
 
 	if (instance) {
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 		instance->_session = session;
 		instance->_fast_dma = ron::fast_sim_requested(argc, argv);
-#else
-		instance->_bench.motor = motor;
-		instance->_bench.opened = hrt_absolute_time();
-#endif
-#endif
 		desc.object.store(instance);
 		desc.task_id = task_id_is_work_queue;
 
@@ -976,7 +823,6 @@ int ODriveCAN::task_spawn(int argc, char *argv[])
 
 int ODriveCAN::custom_command(int argc, char *argv[])
 {
-#ifdef RON_UNIFIED
 	if (argc == 1 && !strcmp(argv[0], "details")) {
 		auto *driver = static_cast<ODriveCAN *>(desc.object.load());
 		if (!driver || (driver->_session != ron::Session::Query && driver->_session != ron::Session::Recover)) {
@@ -985,7 +831,6 @@ int ODriveCAN::custom_command(int argc, char *argv[])
 		__atomic_store_n(&driver->_details_requested, true, __ATOMIC_RELEASE);
 		return PX4_OK;
 	}
-#endif
 	return print_usage("unknown command");
 }
 
@@ -1007,16 +852,12 @@ ODRV_WDOG_MS parameter is a safety acknowledgement and must match the ODrive
 watchdog timeout; CANSimple 0.5.6 cannot read or configure that value.
 
 Normal stop and PX4 failsafe behavior sends zero followed by AXIS_STATE_IDLE.
-Communication or health failures latch until PX4 is disarmed. Balance builds require explicit
+Communication or health failures latch until PX4 is disarmed. Use
 start recover confirm for an explicit idle-only clear, or use PX4 actuator tests on the disarmed hardware output.
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
-#ifdef RON_UNIFIED
 	PRINT_MODULE_USAGE_COMMAND_DESCR("details", "Request one idle diagnostic snapshot in query or recovery");
 	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | recover confirm | sim [fast-dma] | shadow | hardware confirm");
-#else
-	PRINT_MODULE_USAGE_COMMAND("start");
-#endif
 	PRINT_MODULE_USAGE_DEFAULT_COMMANDS();
 	return PX4_OK;
 }

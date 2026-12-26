@@ -45,9 +45,17 @@ Gate gate(uint64_t now, const Armed &armed, const Status &status, bool saw_disar
 	return status.nav_state == Status::NAVIGATION_STATE_MANUAL ? Gate::Run : Gate::Fault;
 }
 
+// Link liveness may use a longer timeout. Motion requires fresh encoder data.
+inline constexpr uint64_t EncoderControlAgeUs = 30000;
+
+inline bool encoder_fresh(uint64_t now, uint64_t stamp)
+{
+	return fresh(now, stamp, EncoderControlAgeUs);
+}
+
 inline bool feedback_valid(uint64_t now, uint64_t attitude, uint64_t rates, uint64_t right, uint64_t left, uint64_t dt)
 {
-	return fresh(now, attitude, 30000) && fresh(now, rates, 16000) && fresh(now, right, 30000)
-	       && fresh(now, left, 30000) && dt > 0 && dt <= 12000;
+	return fresh(now, attitude, 30000) && fresh(now, rates, 16000) && encoder_fresh(now, right)
+	       && encoder_fresh(now, left) && dt > 0 && dt <= 12000;
 }
 } // namespace ron

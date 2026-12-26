@@ -7,16 +7,10 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const uint8_t left = configured_node(1);
 	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
-#ifdef RON_UNIFIED
 	const bool recovery = _session == ron::Session::Recover;
 	const bool query_allowed = _session == ron::Session::Query || recovery;
-#else
-	const bool recovery = false;
-	const bool query_allowed = true;
-#endif
 	// Clear requires confirmed links. Polling a new health sample must
 	// not itself look like a failed idle confirmation after a clear.
-#ifdef RON_UNIFIED
 	const bool confirmed = _link[0].confirmed(now) && _link[1].confirmed(now);
 	const bool demand = __atomic_exchange_n(&_details_requested, false, __ATOMIC_ACQ_REL);
 	if (demand && query_allowed && !_details_until) {
@@ -27,10 +21,6 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		_details_until = 0;
 	}
 	const bool detail_slot = _details_until && _link[0].spaced(now) && _link[1].spaced(now) && confirmed;
-#else
-	const bool confirmed = true;
-	const bool detail_slot = true;
-#endif
 	const bool ready = query_allowed && safe && valid_nodes && hb_timeout >= 50 && hb_timeout <= 300
 			   && ron::fresh(now, _axes[0].heartbeat_timestamp, hb_timeout * 1000)
 			   && ron::fresh(now, _axes[1].heartbeat_timestamp, hb_timeout * 1000);
@@ -71,7 +61,6 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	ron_drive_clear_s request{};
 	bool have_request = _clear_sub.update(&request);
 	bool can_clear = eligible && same_incident && _diag.clear_ready;
-#ifdef RON_UNIFIED
 	// A normal health poll may start after the operator saw a confirmed pair.
 	// Keep only the original request for at most five 4 ms cycles. Never
 	// extend its deadline on duplicate input, or retry a CAN write.
@@ -104,19 +93,14 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 			}
 		}
 	}
-#endif
 
 	if (have_request && (!recovery || !_clear.sent)
 	    && _clear.accept(request, now, _diag.timestamp, can_clear, right, left)) {
 		// Ron has one dual-axis board. A second clear could erase a new incident.
 		const Frame clear{make_id(right, Command::ClearErrors), 0, {}};
-#ifdef RON_UNIFIED
 		_clear_window = recovery;
 		const bool written = recovery && transmit(clear);
 		_clear_window = false;
-#else
-		const bool written = transmit_both(clear, Frame{make_id(left, Command::ClearErrors), 0, {}});
-#endif
 		if (!written) {
 			_clear.result = 4;
 		}
@@ -130,17 +114,12 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		   && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000)) {
 		// Extra error queries feed the 0.5.6 watchdog. Only poll fresh idle axes.
 		constexpr Command commands[] = {
-#ifndef RON_UNIFIED
-			Command::GetMotorError,
-#endif
 			Command::GetEncoderError,
 			Command::GetControllerError};
 		const auto cmd = commands[_poll_index / 2];
 		const uint8_t node = configured_node(_poll_index % 2);
 		_poll_index = (_poll_index + 1) % (2 * (sizeof(commands) / sizeof(commands[0])));
-#ifdef RON_UNIFIED
 		if (!_poll_index) { _details_until = 0; }
-#endif
 		_last_detail_request = now;
 		transmit(Frame{make_id(node, cmd), 8, {}, true});
 	}
@@ -232,7 +211,6 @@ void ODriveCAN::log_outputs(hrt_abstime now, ron_balance_trace_s &t)
 void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt)
 {
 	using namespace odrive_can;
-#ifdef RON_UNIFIED
 	if (_revoked) { return; }
 	_single.opened = _bench.opened;
 	const int lease_ms = _param_command_timeout_ms.get();
@@ -252,7 +230,6 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 	_bench.motor = _single.function - int(OutputFunction::Motor1) + 1;
 	_bench.value = output[_bench.motor - 1];
 	if (!_bench.started) { _bench.started = now; }
-#endif
 	const unsigned i = _bench.motor - 1;
 	const unsigned other = 1 - i;
 	const auto node = configured_node(i);
@@ -269,29 +246,20 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 				&& _param_watchdog_ms.get() <= 500 && timeout >= 40 && timeout <= 200
 				&& _param_balance.get() == 0 && _param_bal_shdw.get() == 0
 				&& (sign == 1 || sign == -1)
-#ifdef RON_UNIFIED
 				&& !configuration_changed();
-#else
-				&& !_parameter_update_sub.updated();
-#endif
 	constexpr float bench_trip_turns_s = 60.f / 60.f; // Measured speed, independent of the 10 RPM command cap.
-#ifdef RON_UNIFIED
 	const bool feedback_ok = ron::finite_float(axis.encoder.position_turns)
 				 && ron::finite_float(velocity) && fabsf(velocity) < bench_trip_turns_s;
-#else
-	const bool feedback_ok = velocity > -0.03f && velocity < bench_trip_turns_s;
-#endif
 	const bool safe = allowed && configured && !transient && dt > 0 && dt <= 12000 && axes_ready(now)
 			  && _axes[other].heartbeat.axis_state == idle
 			  && fabsf(_axes[other].encoder.velocity_turns_s) < 0.03f
 			  && feedback_ok
 			  && (_bench.phase == 2 || fabsf(velocity) < 0.03f)
-			  && ron::fresh(now, _axes[0].encoder_timestamp, 30000)
-			  && ron::fresh(now, _axes[1].encoder_timestamp, 30000)
+			  && ron::encoder_fresh(now, _axes[0].encoder_timestamp)
+			  && ron::encoder_fresh(now, _axes[1].encoder_timestamp)
 			  && ron::fresh(now, _axes[0].heartbeat_timestamp, 300000)
 			  && ron::fresh(now, _axes[1].heartbeat_timestamp, 300000);
 	_detail[0].trip = _detail[1].trip = false;
-#ifdef RON_UNIFIED
 	// PX4 owns the request and release. The drive must first acknowledge
 	// closed loop before it may receive nonzero velocity.
 	uint32_t action = 0;
@@ -310,25 +278,6 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 		return;
 	}
 	if (action) { _bench.phase = action; }
-#else
-	actuator_test_s request{};
-
-	for (unsigned n = 0; n < 16 && _test_sub.updated(); ++n) {
-		const unsigned before = _test_sub.get_last_generation();
-		if (!_test_sub.update(&request) || _test_sub.get_last_generation() - before != 1) {
-			_bench.phase = 3;
-			_bench.stop = 6;
-			break;
-		}
-
-		const uint32_t lease = request.action == actuator_test_s::ACTION_DO_CONTROL && timeout > 0 ?
-				       math::min(request.timeout_ms, static_cast<uint32_t>(timeout)) : 0;
-		ron::ron_test_request(&_bench, now, request.timestamp,
-				      request.function - actuator_test_s::FUNCTION_MOTOR1 + 1, request.value, lease);
-	}
-
-	const uint32_t action = ron::ron_test_step(&_bench, now, safe && !_test_sub.updated(), both_idle, closed);
-#endif
 	bool ok = true;
 
 	if (action == 1) {
@@ -352,12 +301,6 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 
 	} else if (action == 0 && _bench.started) {
 		ok = transmit(set_input_velocity(node, 0.f));
-#ifndef RON_UNIFIED
-	} else if (_state == DriverState::Active || _state == DriverState::WaitingForClosedLoop
-		   || now - _last_idle_command >= IdleRepeatUs) {
-		ok = send_zero_and_idle();
-		if (_state != DriverState::FaultLatched) { _state = DriverState::Disarmed; }
-#endif
 	}
 
 	if (!ok) {

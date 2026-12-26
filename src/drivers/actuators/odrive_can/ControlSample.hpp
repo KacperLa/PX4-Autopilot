@@ -1,5 +1,6 @@
 #pragma once
 #include "Balance.hpp"
+
 #include "BalanceCg.hpp"
 namespace ron
 {
@@ -17,34 +18,27 @@ void copy_limits(To &to, const From &from)
 	to.active = from.active;
 }
 
-template<typename To, typename From>
-void copy_sample(To &to, const From &from)
+template<typename Sample>
+inline BalanceInput assemble(BalanceInput in, const Sample &sample, BalanceOutput previous,
+			     uint32_t elapsed, bool active)
 {
-	copy_limits(to, from);
-	to.lean = from.lean;
-	to.roll = from.roll;
-	to.rate = from.rate;
-	to.yaw_rate = from.yaw_rate;
-	to.right = from.right;
-	to.left = from.left;
-	to.speed_sp = from.speed_sp;
-	to.yaw_sp = from.yaw_sp;
-	to.kp = from.kp;
-	to.kd = from.kd;
-	to.kv = from.kv;
-	to.ky = from.ky;
-	to.trim = from.trim;
-	to.speed_limit = from.speed_limit;
-	to.tilt = from.tilt;
-	to.rate_limit = from.rate_limit;
-	to.roll_rate = from.roll_rate;
-	to.cg = from.cg;
-	to.reaction = from.reaction;
-}
+	in.lean = sample.lean;
+	in.roll = sample.roll;
+	in.rate = sample.rate;
+	in.roll_rate = sample.roll_rate;
+	in.yaw_rate = sample.yaw_rate;
+	in.right = sample.right;
+	in.left = sample.left;
+	in.cg = sample.cg;
+	in.speed_sp = sample.speed_sp;
+	in.yaw_sp = sample.yaw_sp;
+	in.prev_right = previous.right;
+	in.prev_left = previous.left;
+	in.dt = static_cast<float>(elapsed) * 1e-6f;
+	in.active = active;
+	return in;
 }
 
-namespace ron
-{
 inline bool bounded_demand(const BalanceInput &in, float right, float left)
 {
 	if (!finite_float(right) || !finite_float(left) || !finite_float(in.dt)

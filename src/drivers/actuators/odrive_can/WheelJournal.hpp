@@ -29,13 +29,10 @@ struct WheelJournal {
 };
 
 struct Bench {
-	uint64_t opened{}, started{}, expires{}, last{};
+	uint64_t opened{}, started{};
 	float value{};
-	uint8_t motor{}, phase{}, stop{}, reserved{};
+	uint8_t motor{}, phase{}, stop{};
 };
-static_assert(sizeof(Bench) == 40, "bench ABI");
-extern "C" void ron_test_request(Bench *, uint64_t, uint64_t, uint32_t, float, uint32_t);
-extern "C" uint32_t ron_test_step(Bench *, uint64_t, uint32_t, uint32_t, uint32_t);
 
 template<class Armed, class Status>
 bool test_allowed(const Armed &a, const Status &s)

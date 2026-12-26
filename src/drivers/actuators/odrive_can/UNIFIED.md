@@ -1,17 +1,13 @@
 # Ron unified FMU-v5 image
 
-Build with `make px4_fmu-v5_ron` from the PX4 root. This is a distinct
-package from the dedicated balance and simulation targets. The shared
-image links one copy of the Rust controller, torque mixer and guard.
-The dedicated simulation image remains available for physically isolated
-development. It omits the ODrive driver entirely.
+Build with `make px4_fmu-v5_ron` from the PX4 root. Hardware, shadow and
+simulation sessions share one controller, torque mixer and guard.
 
 ## Session model
 
 Start with the robot supported, motor power physically isolated and the
 Pixhawk disarmed. On the unified target, there is no automatic output
-session, including when the rover startup script requests a bare driver
-start. A saved parameter never selects a session. No generic actuator
+session, and the standard rover startup script leaves the driver stopped. A saved parameter never selects a session. No generic actuator
 message grants a session either. Verify the installed revision before
 working with it. PX4 shell access is privileged. The literal confirmation
 argument prevents accidental activation, not malicious access. Isolate
@@ -77,7 +73,7 @@ flowchart LR
 
 | Boundary | Decisions |
 |---|---|
-| Driver → controller and estimator | `ron_drive_feedback` carries the session start time, mode, driver state, health, idle status, encoder timestamps, raw turns and turns/s, direction signs and previously applied setpoints. Order is right, left. |
+| Driver → controller and estimator | `ron_drive_feedback` carries the session start time, mode, driver state, health, idle status, encoder timestamps, raw turns and turns/s, direction signs and separate torque and velocity setpoints. Check command_mode before interpreting either field. Order is right, left. |
 | Controller → mixer → controller | The controller samples on its own 4 ms timer. The mixer allocates common and turn effort under torque and slew limits. A valid reply must match the original sample time, arrive within 3999 µs and be bounded. The controller checks IMU age, attitude reset, tilt, rates, upright dwell, compensation, arming, saturation and divergence. |
 | Controller → driver | `ron_drive_command` carries the session, timestamp, validity deadline, expected state, gate, authorization, fault, dt and two torque requests. The nested trace is for logging only. The driver appends its CAN write journal. No authority is inferred from the trace. |
 | Driver → CAN | Check current session, increasing timestamps, age under 4 ms, gate, driver state, valid sensor deadline, drive feedback, torque and slew bounds. Driver checks command silence on its own ticks after 8 ms (12 ms for the first publication). Changes to cached drive or balance settings revoke motion sessions. A new session requires fresh disarm. |
@@ -107,12 +103,18 @@ of controller availability. See the timing details below.
 
 ### Simulation
 
-The MAVLink receiver passes simulated measurements via `ron_control_sample`
-to the controller only during a simulation generation. The same effort and
-mixer stages return `ron_wheel_demand` to the receiver. This path has no
-physical drive command publisher. Simulation retains its own clock, gains,
-odometry and virtual drive safety checks. It cannot validate the physical
-controller's periodic sampling, physical sensor gating or CAN timing.
+The receiver publishes observations and references on `ron_control_sample`.
+Only the controller assembles the tuned input, submits effort to the mixer,
+validates the returned torque and advances the guard. A simulated cycle
+returns `ron_sim_reply` to the receiver, never a physical drive command.
+The receiver checks the generation and timestamp and latches protocol faults
+until step zero. Virtual odometry and slip checks use wheel geometry and
+signs from the controller reply. A new sequence resets virtual torque history.
+
+The model clock, simulated CG, virtual drive state and sensor sources remain
+specific to HIL. The physical arming gates, actuator timing and CAN delivery
+still require separate verification. Tuning or geometry changes revoke HIL.
+Physical node IDs, watchdog and CAN timeouts do not affect it.
 
 Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
 or heartbeat data prevents a valid shadow calculation. The drive must
@@ -131,6 +133,14 @@ driver grants a nonzero generation. New sessions and gaps over 100 ms
 require step zero. Stale packets cannot seed the next controller state.
 Simulation never automatically switches to a physical mode. The simulator
 exits on missed or invalid replies and never substitutes local control.
+
+## Encoder freshness
+
+Driver status reports encoder link and control freshness separately for each
+axis. ODRV_FB_TMO governs link freshness. Both wheels must also meet the
+30 ms control deadline for motion. A reading exactly 30 ms old meets that
+deadline. A stricter link timeout still applies. Missing or future timestamps
+are invalid.
 
 ## Parameter updates during physical sessions
 
@@ -244,8 +254,13 @@ any other session. The new recovery flow requires physical commissioning.
 ## Simulation and acceptance
 
 Use [the Jetson loop](../../../../Tools/ron-sim/README.md) after starting
-the sim session. The MuJoCo gains and sample time remain simulation
-fixtures in hil.rs. No HIL tuning values are copied into physical parameters.
+the sim session. Both HIL packet formats use the same BalanceTuning parameter
+mapping as hardware and shadow. Each session snapshots the four gains, trim,
+wheel signs, speed, torque, slew, tilt and rate limits and both guard timers.
+Changing a shared tuning or geometry setting revokes the session. Stop and restart it while
+disarmed to load new values. Unconfigured tuning produces a trip with zero
+torque. HIL keeps the 4 ms model clock and simulated CG and references.
+Physical enable, arming and output authority remain separate from tuning.
 The same Rust math executes, but HIL bypasses the live estimator,
 physical sampling timer, production CAN and arming path. Results do not
 qualify the drive for powered operation.
@@ -254,7 +269,7 @@ Run `bash test-balance.sh` in this directory with the GTest environment
 in BALANCE.md. It exercises the CAN open/write path under both compile
 variants, session selection, invalid/stale transitions, Rust lease and
 controller behavior, and the PX4 actuator-test handler and velocity output with fake devices.
-After the unified build, run `bash test-stages.sh` for the fake CAN command consumer and virtual exchange, and `bash test-module-boundaries.sh` for compiled topic ownership. Run the MuJoCo check separately. Preserve the two dedicated packages.
+After the unified build, run `bash test-stages.sh` for the fake CAN command consumer and virtual exchange, and `bash test-module-boundaries.sh` for compiled topic ownership. Run the MuJoCo check separately.
 
 Before powered testing, verify the unified image on an isolated bench.
 Check disarmed reboot with no automatic session, repeat simulation and

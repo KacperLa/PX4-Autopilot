@@ -1,30 +1,14 @@
-# SI attitude/rates, wheel velocity in turns/s, torque in motor Nm.
-# timestamp is the simulation sample token, preserved across both stages.
+# Simulated observations and references. No tuning or actuator authority.
 uint64 timestamp
+uint32 generation
+uint32 sequence
 float32 lean
-float32 roll
 float32 rate
+float32 roll
+float32 roll_rate
 float32 yaw_rate
 float32 right
 float32 left
+float32 cg
 float32 speed_sp
 float32 yaw_sp
-float32 kp
-float32 kd
-float32 kv
-float32 ky
-float32 trim
-float32 limit
-float32 slew
-float32 speed_limit
-int32 right_sign
-int32 left_sign
-float32 prev_right
-float32 prev_left
-float32 dt
-uint32 active
-float32 tilt
-float32 rate_limit
-float32 roll_rate
-float32 cg
-float32 reaction

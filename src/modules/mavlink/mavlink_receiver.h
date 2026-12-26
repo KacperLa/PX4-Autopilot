@@ -183,18 +183,15 @@ public:
 	void request_stop() { _should_exit.store(true); }
 
 private:
-#ifdef RON_HIL
-	uint32_t _ron_sim_state[17]{};
+#ifdef RON_UNIFIED
 	uint32_t _ron_previous_seq{UINT32_MAX};
 	uint32_t _ron_previous_send_us{UINT32_MAX};
-#ifdef RON_UNIFIED
 	ron::SimulationEpoch _ron_epoch{};
 	ron::VirtualDrive _ron_virtual{};
 	ron::HilPipeline _ron_pipeline{};
 	ron::Odometry _ron_odom{};
 	bool _ron_with_odom{};
 	bool _ron_bus_mode{};
-#endif
 #endif
 	static void *start_trampoline(void *context);
 	void run();

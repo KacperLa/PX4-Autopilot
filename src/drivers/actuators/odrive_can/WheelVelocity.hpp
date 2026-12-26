@@ -1,4 +1,5 @@
 #pragma once
+#include "BalanceGate.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -55,7 +56,7 @@ public:
 private:
 	static constexpr uint64_t WindowUs = 40000;
 	static constexpr uint64_t ToleranceUs = 6000; // Half a nominal 10 ms encoder period plus jitter.
-	static constexpr uint64_t MaxAgeUs = 30000; // Match physical feedback freshness.
+	static constexpr uint64_t MaxAgeUs = EncoderControlAgeUs; // Match physical feedback freshness.
 	static constexpr unsigned Capacity = 16; // Covers the window even at the 250 Hz driver rate.
 	struct Sample {
 		uint64_t stamp;

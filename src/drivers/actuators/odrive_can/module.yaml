@@ -1,27 +1,8 @@
 module_name: ODrive CAN Driver
 
-actuator_output:
-  output_groups:
-    - param_prefix: ODRV
-      channel_label: 'Wheel'
-      standard_params:
-        disarmed: { min: 1000, max: 1000, default: 1000 }
-        min: { min: 0, max: 1000, default: 0 }
-        max: { min: 1000, max: 2000, default: 2000 }
-        failsafe: { min: 1000, max: 1000, default: 1000 }
-      num_channels: 2
-
 parameters:
   - group: ODrive CAN Driver
     definitions:
-      ODRV_ENABLE:
-        description:
-          short: Enable the ODrive CAN driver
-          long: Enables automatic startup for rover airframes. Requires the dedicated raw-CAN board build.
-        type: boolean
-        default: 0
-        reboot_required: true
-
       ODRV_NODE_R:
         description:
           short: Right ODrive CAN node ID
@@ -118,7 +99,7 @@ parameters:
       ODRV_FB_TMO:
         description:
           short: Encoder feedback timeout
-          long: Each axis must publish finite encoder estimates more frequently than this timeout.
+          long: Link timeout for encoder telemetry. Motion also requires encoder data no older than 30 ms.
         type: int32
         default: 200
         min: 20

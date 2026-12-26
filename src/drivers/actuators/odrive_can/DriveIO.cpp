@@ -12,12 +12,16 @@ void ODriveCAN::publish_snapshot(hrt_abstime now)
 	w.configured = configuration_valid();
 	w.ready = axes_ready(now) && !_detail[0].trip && !_detail[1].trip;
 	w.both_idle = true;
+	if (_session == ron::Session::Hardware) {
+		w.command_mode = uint8_t(_param_balance.get() ? odrive_can::ControlMode::Torque : odrive_can::ControlMode::Velocity);
+	}
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		w.encoder_us[i] = _axes[i].encoder_timestamp;
 		w.turns[i] = _axes[i].encoder.position_turns;
 		w.turns_s[i] = _axes[i].encoder.velocity_turns_s;
 		w.position_velocity[i] = _velocity_log[i].update(now, w.encoder_us[i], w.turns[i]);
-		w.applied_nm[i] = _axes[i].applied_setpoint;
+		if (w.command_mode == uint8_t(odrive_can::ControlMode::Torque)) { w.applied_nm[i] = _axes[i].applied_setpoint; }
+		if (w.command_mode == uint8_t(odrive_can::ControlMode::Velocity)) { w.applied_turns_s[i] = _axes[i].applied_setpoint; }
 		w.direction[i] = i ? _param_left_sign.get() : _param_right_sign.get();
 		w.both_idle &= _axes[i].heartbeat.axis_state == uint8_t(odrive_can::AxisState::Idle);
 	}
@@ -55,8 +59,8 @@ void ODriveCAN::service_motion(hrt_abstime now)
 
 	if (!_first_feedback) { _first_feedback = now; }
 	const bool shadow = _session == ron::Session::Shadow;
-	const bool healthy = !transient && axes_ready(now) && ron::fresh(now, _axes[0].encoder_timestamp, 30000)
-			     && ron::fresh(now, _axes[1].encoder_timestamp, 30000);
+	const bool healthy = !transient && axes_ready(now) && ron::encoder_fresh(now, _axes[0].encoder_timestamp)
+			     && ron::encoder_fresh(now, _axes[1].encoder_timestamp);
 	ron_drive_command_s cmd{};
 	const bool received = _command_sub.update(&cmd) && cmd.session == _session_id;
 	const bool current = received && ron::current_command(cmd, now, _session_id, _last_command, uint8_t(_state), gate);
@@ -96,7 +100,6 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		t.fault = _fault_id;
 		if (_revoked) { t.phase = 6; t.valid = false; }
 		log_outputs(now, t);
-		diagnostics(now, false);
 	}
 	diagnostics(now, false);
 	publish_snapshot(now);

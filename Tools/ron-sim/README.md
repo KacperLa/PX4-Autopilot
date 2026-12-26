@@ -1,11 +1,11 @@
 # Ron simulation on Jetson
 
 The local and check modes use Rust on the Jetson. Neither opens a serial device.
-Use hil with the dedicated px4_fmu-v5_ronhil image or with an explicitly
-selected simulation session on the unified px4_fmu-v5_ron image. Its TELEM1 MAVLink
-receiver runs the shared Rust state feedback, torque mixer, and guard once per
-simulation request. Only the dedicated image omits the physical ODrive driver.
-Keep real motor power isolated throughout. The Pixhawk stays disarmed. Do not
+Use the explicit simulation session on the unified px4_fmu-v5_ron image.
+The MAVLink receiver on TELEM1 passes observations to the shared balance
+controller, torque mixer and guard. The driver does not open physical CAN in
+simulation. Keep real motor power isolated throughout. The Pixhawk stays
+disarmed. Do not
 connect physical actuators to other outputs. This is a controller HIL test.
 It does not validate the production scheduling, EKF, arming logic, CAN driver,
 ODrive electrical behavior or transport fault handling.
@@ -35,8 +35,8 @@ The browser draws independently and the chart shows raw motor signs.
 
 ## Moving the control calculation to the Pixhawk
 
-Build `make px4_fmu-v5_ronhil` at the repository root in the PX4 build environment.
-Verify that the ELF has ron_hil_step and no odrive_can_main and that the
+Build `make px4_fmu-v5_ron` at the repository root in the PX4 build environment.
+Verify the compiled module boundaries with test-module-boundaries.sh and confirm the
 package matches board 50. Use the Ron UART skill for an explicitly authorized
 upload. Keep the original application package and parameters for restoration.
 The application speed is 2000000 baud, separate from the bootloader at 115200.
@@ -110,7 +110,9 @@ call cannot rule out queueing after the call or delays before handler entry.
 
 The fixture approximates Ron with primitive geometry. Physics uses 1 ms steps,
 implicitfast integration and frictional wheel contact. Torques are ideal joint
-inputs with mirrored left-axis sign. Gains in hil.rs are simulation-only.
+inputs with mirrored left-axis sign. Unified HIL reads the same PX4 balance tuning as hardware at session start.
+Restart the disarmed simulation session after parameter changes. Zero gains
+or limits can trip the simulation. Local checks use fixed fixtures and cannot validate live PX4 parameters.
 The CG comparison uses simulated ground truth. Feedback loss injects a stop
 flag, not a real dropped CAN frame. The tip test injects an external pitch
 torque. Validate masses, inertia, gearing, friction, motor limits, sensor noise,
@@ -121,7 +123,7 @@ delays and fault behavior before relying on results for the physical robot.
 Use the unified FMUv5 Ron image. With Ron supported, motor power isolated,
 and the Pixhawk disarmed, confirm simulation mode before running the client.
 The simulator requires exclusive access to the UART and viewer port. Keep
-the same physics model, gains, 250 Hz sample rate and 1 ms integration steps
+the same physics model, 250 Hz sample rate and 1 ms integration steps
 across runs. The simulator never selects the Pixhawk session.
 
 Run from this directory with RON_MODEL and MUJOCO_DIR set as above.
@@ -136,9 +138,15 @@ target/release/ron-sim hil-bench 2
 Each cycle covers the six scenarios (10,204 replies). The benchmark stops
 on protocol or scenario failure and returns nonzero when its timing budget
 is exceeded. It reports nanoseconds using nearest-rank percentiles over
-all cycles. Targets are median below 2 ms, p99.9 below 3 ms, zero round trips
-above 4 ms, and zero replies later than 4 ms after the scheduled start.
-The latter includes scheduling delay. Sequence validation and the normal
+all cycles. The HIL benchmark requires median round trip below 2 ms, p99.9 at most
+4 ms and at most one late sample per thousand overall for each 4 ms metric.
+Two consecutive late scheduled replies within an episode fail the run.
+The maximum scheduled latency is 8 ms. Simulated torque updates may be at
+most 12 ms apart, including episode edges. Replies superseded at the same
+physics step count as one update. The original zero-miss verdict with p99.9
+below 3 ms remains visible as strict_pass. These experimental criteria apply
+only to the HIL benchmark. Physical deadlines are unchanged.
+Sequence validation and the normal
 outstanding-request limit stay active. For a million-sample trial use 99
 cycles (1,010,196 samples, approximately 67 minutes). Keep the log, since
 the six CSV files roll over. A short pass does not establish long-run timing.

@@ -43,10 +43,34 @@ const _: () =
 
 impl Loop {
     pub fn update(&mut self, s: &Sample) -> Reply {
-        self.run(s, |i, out| unsafe { ron_balance_step(i, out) != 0 })
+        // Standalone host regression fixture only. Unified PX4 owns its cycle in RonController.
+        let fixture = Input {
+            kp: 56.,
+            kd: 10.,
+            kv: 4.,
+            ky: 0.5,
+            limit: 8.,
+            slew: 250.,
+            speed_limit: 6.,
+            right_sign: 1,
+            left_sign: -1,
+            tilt: 0.30,
+            rate_limit: 4.,
+            ..Input::default()
+        };
+        self.run(s, &fixture, 300, 200, |i, out| unsafe {
+            ron_balance_step(i, out) != 0
+        })
     }
 
-    fn run(&mut self, s: &Sample, step: impl FnOnce(&Input, &mut Output) -> bool) -> Reply {
+    fn run(
+        &mut self,
+        s: &Sample,
+        tuning: &Input,
+        sat_ms: u32,
+        run_ms: u32,
+        step: impl FnOnce(&Input, &mut Output) -> bool,
+    ) -> Reply {
         let mut r = Reply {
             magic: *b"RHO1",
             seq: s.seq,
@@ -66,22 +90,11 @@ impl Loop {
             cg: s.cg,
             speed_sp: s.speed,
             yaw_sp: s.yaw,
-            kp: 56.,
-            kd: 10.,
-            kv: 4.,
-            ky: 0.5,
-            limit: 8.,
-            slew: 250.,
-            speed_limit: 6.,
-            right_sign: 1,
-            left_sign: -1,
             dt: 0.004,
             active: u32::from(s.seq != 0),
-            tilt: 0.30,
-            rate_limit: 4.,
             prev_right: self.prev.right,
             prev_left: self.prev.left,
-            ..Input::default()
+            ..*tuning
         };
         let mut out = Output::default();
         let mut t = Terms::default();
@@ -97,7 +110,7 @@ impl Loop {
         } else if !step(&i, &mut out) {
             r.trip = 3;
         } else {
-            r.warnings = unsafe { ron_guard(&i, &mut self.guard, &mut t, 4000, 300, 200) };
+            r.warnings = unsafe { ron_guard(&i, &mut self.guard, &mut t, 4000, sat_ms, run_ms) };
             r.p = t.p;
             r.d = t.d;
             r.v = t.v;
@@ -121,29 +134,33 @@ pub unsafe extern "C" fn ron_hil_step(state: &mut Loop, input: &Sample, output: 
     *output = state.update(input);
 }
 
-/// Unified firmware supplies the same uORB pipeline as the physical driver.
-/// The endpoint has no synchronous fallback if either work item is missing.
-#[unsafe(no_mangle)]
-pub extern "C" fn ron_hil_dispatch(
-    state: &mut Loop,
-    input: &Sample,
-    output: &mut Reply,
-    context: *mut core::ffi::c_void,
-    step: extern "C" fn(*mut core::ffi::c_void, &Input, &mut Output) -> i32,
-) {
-    *output = state.run(input, |i, out| step(context, i, out) == 1);
-}
-
 // Advisory bits only in the virtual CAN reply. No effect on torque, trip or
 // physical control. Thresholds are experimental for Ron's simulation fixture.
 /// # Safety
 /// Caller owns three zeroed dwell counters and aligned sample/reply storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ron_advisory(dwell: &mut [u32; 3], s: &Sample, r: &Reply) -> u32 {
+pub unsafe extern "C" fn ron_advisory(
+    dwell: &mut [u32; 3],
+    s: &Sample,
+    r: &Reply,
+    radius: f32,
+    track: f32,
+    rs: i32,
+    ls: i32,
+) -> u32 {
     let mut bits = 0;
-    // Raw left encoder sign is reversed. Check rolling kinematics separately
-    // from yaw tracking: a pivot around a blocked wheel can satisfy kinematics.
-    let expected = -(s.right + s.left) * (core::f32::consts::TAU * 0.0885 / 0.235);
+    if !(radius > 0.
+        && track > 0.
+        && radius.is_finite()
+        && track.is_finite()
+        && matches!(rs, -1 | 1)
+        && matches!(ls, -1 | 1))
+    {
+        *dwell = [0; 3];
+        return 0;
+    }
+    let expected =
+        -(s.right * rs as f32 - s.left * ls as f32) * (core::f32::consts::TAU * radius / track);
     let blocked = |this: f32, other: f32, effort: f32| {
         s.yaw.abs() < 0.15
             && (s.yaw_rate - s.yaw).abs() > 0.45

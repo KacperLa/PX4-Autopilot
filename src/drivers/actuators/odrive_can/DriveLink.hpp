@@ -120,7 +120,7 @@ struct DriveLink {
 	{
 		if (isolated) { return Action::Wait; }
 		if (!opened) { opened = now; }
-		const bool live = fresh(now, heartbeat, IdleUs) && fresh(now, encoder, 30000);
+		const bool live = fresh(now, heartbeat, IdleUs) && encoder_fresh(now, encoder);
 		if (!live) {
 			if (!requested && !stopping && fresh(now, opened, StartupUs)) { return Action::Wait; }
 			return fail(now, fresh(now, heartbeat, IdleUs) ? Failure::Encoder : Failure::Heartbeat);

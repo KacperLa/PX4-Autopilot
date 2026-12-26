@@ -1,8 +1,8 @@
 # Ron balance commissioning
 
-For the combined image see [UNIFIED.md](UNIFIED.md). Its session rules supersede the dedicated balance build instructions.
+See [UNIFIED.md](UNIFIED.md) for session selection and the shared control path.
 
-This is experimental firmware for the FMU-v5 balance build. Start with
+This is experimental firmware for the FMU-v5 Ron build. Start with
 [BALANCE.md](BALANCE.md) for setup, frame conventions and recovery.
 All examples assume an isolated TELEM1 link. Run one client at a time
 from Tools/ron-link. Keep the robot restrained and drive power isolated
@@ -161,8 +161,7 @@ software state only. Queue success does not prove delivery or measured torque.
 
 On the unified Ron build the hardware session uses PX4 Commander and
 ActuatorTest. Motor 1 selects right and Motor 2 selects left. Leave
-the balance controller and mixer stopped for a velocity test. The legacy
-balance-only build retains its per-wheel startup arguments.
+the balance controller and mixer stopped for a velocity test.
 No persistent parameter grants this authority. Use only after independent
 review, with the robot restrained, wheels clear, a physical cutoff, verified
 ODrive watchdog and current limits, validated motor configuration and all
@@ -184,4 +183,4 @@ The absolute one-second limit includes closed-loop entry. Release, stale data,
 invalid request or other-wheel request stops the session. Stop and restart
 the driver explicitly for another attempt. An accepted MAVLink command alone
 does not demonstrate motion. Check encoder feedback and physical direction.
-Use the separate simulation build first. Bench output remains untested on hardware.
+Test the simulation session with motor power isolated before physical operation.

@@ -10,7 +10,7 @@ topics() {
 driver=$(topics drivers__actuators__odrive_can)
 controller=$(topics modules__ron_controller)
 if grep -qx battery_status <<<"$driver"; then echo "Unexpected battery publisher in CAN driver" >&2; exit 1; fi
-for topic in vehicle_attitude vehicle_angular_velocity ron_balance_setpoint ron_balance_cg; do
+for topic in ron_control_sample ron_sim_reply vehicle_attitude vehicle_angular_velocity ron_balance_setpoint ron_balance_cg; do
     if grep -qx "$topic" <<<"$driver"; then echo "CAN driver depends on $topic" >&2; exit 1; fi
     grep -qx "$topic" <<<"$controller"
 done

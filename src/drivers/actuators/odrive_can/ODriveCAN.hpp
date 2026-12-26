@@ -35,14 +35,10 @@
 
 #include "CANSimple.hpp"
 #include "DriveState.hpp"
-#ifdef RON_BALANCE
 #include "Balance.hpp"
-#include "Odometry.hpp"
-#include <uORB/topics/ron_odometry.h>
 #include <uORB/topics/ron_balance_trace.h>
 #include "DriveDiagnostics.hpp"
 #include "WheelJournal.hpp"
-#ifdef RON_UNIFIED
 #include "Session.hpp"
 #include "DriveLink.hpp"
 #include "WheelVelocity.hpp"
@@ -50,14 +46,15 @@
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/ron_drive_feedback.h>
 #include <uORB/topics/ron_drive_command.h>
-#endif
 #include <uORB/topics/actuator_outputs.h>
 #include <uORB/topics/actuator_test.h>
 #include <uORB/topics/ron_drive_status.h>
 #include <uORB/topics/ron_drive_clear.h>
-#endif
 
-#include <lib/mixer_module/mixer_module.hpp>
+#include <lib/mixer_module/actuator_test.hpp>
+#include <px4_platform_common/module_params.h>
+#include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
+#include <drivers/drv_hrt.h>
 #include <px4_platform_common/module.h>
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
@@ -65,7 +62,7 @@
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/wheel_encoders.h>
 
-class ODriveCAN : public ModuleBase, public OutputModuleInterface
+class ODriveCAN : public ModuleBase, public px4::ScheduledWorkItem, public ModuleParams
 {
 public:
 	static Descriptor desc;
@@ -80,8 +77,6 @@ public:
 
 	int init();
 	void Run() override;
-	bool updateOutputs(float outputs[MAX_ACTUATORS], unsigned num_outputs,
-			   unsigned num_control_groups_updated) override;
 
 private:
 	static constexpr unsigned AxisCount{2};
@@ -99,8 +94,6 @@ private:
 	};
 
 	bool drive(hrt_abstime now, float right, float left);
-#ifdef RON_BALANCE
-#ifdef RON_UNIFIED
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
@@ -121,44 +114,22 @@ private:
 	hrt_abstime _session_id{}, _first_feedback{}, _last_command{};
 	void publish_snapshot(hrt_abstime now);
 	void service_motion(hrt_abstime now);
-#else
-	struct ControlCycle {
-		BalanceInput in;
-		vehicle_attitude_s attitude;
-		vehicle_angular_velocity_s rates;
-		hrt_abstime now, elapsed;
-		int mode, sat_ms, run_ms;
-		ron::Gate original_gate;
-		bool active, shadow, cg_valid, feedback, valid_q, enabled, protections, settings;
-	};
-	void finish_cycle(const ControlCycle &cycle, BalanceOutput out, bool valid);
-	void balance();
-	void update_odometry();
-	ron::Odometry _odom{};
-	uORB::Publication<ron_odometry_s> _odom_pub{ORB_ID(ron_odometry)};
-#endif
 	void report_feedback(hrt_abstime now);
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
 	ron::Bench _bench{};
 	ron::WheelJournal _journal{};
 	uint32_t _sequence{};
-#ifdef RON_UNIFIED
 	bool _details_requested{};
 	hrt_abstime _details_until{};
 	static constexpr OutputFunction WheelFunctions[2]{OutputFunction::Motor1, OutputFunction::Motor2};
 	ActuatorTest _wheel_test{WheelFunctions};
 	ActuatorTest::SingleMotor _single{};
-#else
-	uORB::Subscription _test_sub{ORB_ID(actuator_test)};
-#endif
 	uORB::Publication<actuator_outputs_s> _debug_pub{ORB_ID(actuator_outputs_debug)};
 	void diagnostics(hrt_abstime now, bool safe);
 	ron::DriveDetail _detail[2]{};
 	ron::ClearGuard _clear{};
-#ifdef RON_UNIFIED
 	ron_drive_clear_s _pending_clear{};
-#endif
 	ron_drive_status_s _diag{};
 	hrt_abstime _last_detail_request{};
 	uint8_t _poll_index{};
@@ -166,32 +137,10 @@ private:
 	uORB::Publication<ron_drive_status_s> _diag_pub{ORB_ID(ron_drive_status)};
 	uORB::Subscription _armed_sub{ORB_ID(actuator_armed)};
 	uORB::Subscription _status_sub{ORB_ID(vehicle_status)};
-#ifdef RON_UNIFIED
 	hrt_abstime _balance_tick{}, _peak_interval{}, _tick_start{};
 	uORB::Publication<ron_balance_trace_s> _trace_pub{ORB_ID(ron_balance_trace)};
-#else
-	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};
-	uORB::Subscription _rate_sub{ORB_ID(vehicle_angular_velocity)};
-	uORB::Subscription _request_sub{ORB_ID(ron_balance_setpoint)};
-	hrt_abstime _balance_tick{0};
-	hrt_abstime _peak_interval{0};
-	hrt_abstime _active_since{0};
-	hrt_abstime _last_report{0};
-	DriverState _reported_state{DriverState::Disarmed};
-	ron::Dwell _dwell{};
-	ron::Compensation _cg{};
-	BalanceGuard _guard{};
-	BalanceOutput _shadow{};
-	uORB::Publication<ron_balance_trace_s> _trace_pub{ORB_ID(ron_balance_trace)};
-	uint32_t _peak_work{}, _late_ticks{};
-	hrt_abstime _tick_start{};
-	uORB::Subscription _cg_sub{ORB_ID(ron_balance_cg)};
-	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
-#endif
 	hrt_abstime _last_feedback{0};
-	uint8_t _reset_counter{0};
 	bool _saw_disarm{false};
-#endif
 	bool open_can();
 	void close_can();
 	void receive_frames();
@@ -208,7 +157,6 @@ private:
 	float slew(unsigned axis, float target, float rate, hrt_abstime now);
 	uint8_t configured_node(unsigned axis) const;
 
-	MixingOutput _mixing_output{"ODRV", AxisCount, *this, MixingOutput::SchedulingPolicy::Auto, false, true};
 	uORB::Subscription _parameter_update_sub{ORB_ID(parameter_update)};
 	uORB::Publication<wheel_encoders_s> _wheel_encoders_pub{ORB_ID(wheel_encoders)};
 	uORB::Publication<esc_status_s> _esc_status_pub{ORB_ID(esc_status)};

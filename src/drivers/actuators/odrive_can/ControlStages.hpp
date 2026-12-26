@@ -11,13 +11,11 @@ struct Controller {
 	using Output = ron_effort_s;
 	static auto input() { return ORB_ID(ron_control_sample); }
 	static auto output() { return ORB_ID(ron_effort); }
-	static Output step(const Input &sample)
+	static Output step(const BalanceInput &in, uint64_t timestamp)
 	{
-		BalanceInput in{};
-		copy_sample(in, sample);
 		BalanceEffort effort{};
 		Output out{};
-		out.timestamp = sample.timestamp;
+		out.timestamp = timestamp;
 		copy_limits(out, in);
 		out.valid = ron_demand(&in, &effort);
 		out.common = effort.common;
