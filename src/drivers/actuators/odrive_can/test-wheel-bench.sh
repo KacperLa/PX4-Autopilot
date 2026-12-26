@@ -241,7 +241,7 @@ int main() {
 		assert(l.retries == 1 && l.isolated == silent);
 		if (silent) {
 			assert(l.failure == ron::DriveLink::Failure::Reply && queries[bad] == 2);
-			assert(l.failed_at == first + 84000);
+			assert(l.failed_at == first + 124000);
 			l.reply(clock_us);
 			assert(!l.confirmed(clock_us));
 		} else {
@@ -295,11 +295,11 @@ int main() {
 	for(unsigned wheel:{0u,1u}) {
 		ODriveCAN d;
 		clock_us=1000000;
-		d._link[0].replies=d._link[1].replies=1;
+		for (auto &link:d._link) {link.requested=clock_us-96000;link.reply(clock_us-95000);}
 		d._bench.opened=clock_us-4000;
 		for(auto &a:d._axes) a.heartbeat.axis_state=1;
 		d.refresh();d.command(wheel);
-		for(int i=0;i<11;i++) {
+		for(int i=0;i<12;i++) {
 			auto blocked=d;
 			if(i==0) blocked._param_watchdog_ms.v=0;
 			if(i==1) blocked._param_bal_shdw.v=1;
@@ -313,6 +313,7 @@ int main() {
 			if(i==8) blocked.command(1-wheel);
 			if(i==9) blocked._link[wheel].replies=0;
 			if(i==10) request.function=103;
+			if(i==11) blocked._link[wheel].requested=clock_us-90000;
 			blocked.bench(clock_us,true,false,4000);
 			assert(blocked._bench.phase==3);
 			blocked.check_idle();

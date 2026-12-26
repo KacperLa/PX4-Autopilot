@@ -18,7 +18,15 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	// not itself look like a failed idle confirmation after a clear.
 #ifdef RON_UNIFIED
 	const bool confirmed = _link[0].confirmed(now) && _link[1].confirmed(now);
-	const bool detail_slot = _link[0].spaced(now) && _link[1].spaced(now) && confirmed;
+	const bool demand = __atomic_exchange_n(&_details_requested, false, __ATOMIC_ACQ_REL);
+	if (demand && query_allowed && !_details_until) {
+		_poll_index = 0;
+		_details_until = now + 1000000;
+	}
+	if (now >= _details_until || _revoked || _config_changed || _link[0].isolated || _link[1].isolated) {
+		_details_until = 0;
+	}
+	const bool detail_slot = _details_until && _link[0].spaced(now) && _link[1].spaced(now) && confirmed;
 #else
 	const bool confirmed = true;
 	const bool detail_slot = true;
@@ -90,10 +98,13 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 			Command::GetMotorError,
 #endif
 			Command::GetEncoderError,
-						Command::GetControllerError, Command::GetBusVoltageCurrent};
+			Command::GetControllerError, Command::GetBusVoltageCurrent};
 		const auto cmd = commands[_poll_index / 2];
 		const uint8_t node = configured_node(_poll_index % 2);
 		_poll_index = (_poll_index + 1) % (2 * (sizeof(commands) / sizeof(commands[0])));
+#ifdef RON_UNIFIED
+		if (!_poll_index) { _details_until = 0; }
+#endif
 		_last_detail_request = now;
 		transmit(cmd == Command::GetBusVoltageCurrent ? get_bus_voltage_current(node)
 			 : Frame{make_id(node, cmd), 8, {}, true});
@@ -242,7 +253,7 @@ void ODriveCAN::bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime
 	// PX4 owns the request and release. The drive must first acknowledge
 	// closed loop before it may receive nonzero velocity.
 	uint32_t action = 0;
-	if (!safe || !_link[0].replies || !_link[1].replies) {
+	if (!safe || !_link[0].motion_ready(now) || !_link[1].motion_ready(now)) {
 		_bench.stop = 4;
 	} else if (_state == DriverState::Disarmed && both_idle) {
 		action = 1;

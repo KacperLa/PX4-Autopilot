@@ -47,7 +47,9 @@ struct ODriveCAN {
     uint64_t _last_detail_request{};
     uint32_t _rx_frame_count{},_tx_error_count{};
     bool _clear_window{},write_ok{true};
-    unsigned clears{};
+    unsigned clears{}, details{};
+    bool _details_requested{}, _revoked{}, _config_changed{};
+    uint64_t _details_until{};
     uint8_t configured_node(unsigned i){return i;}
     bool transmit(const odrive_can::Frame &f){
         if (_clear_window) {
@@ -55,7 +57,7 @@ struct ODriveCAN {
             ++clears;
             return write_ok;
         }
-        assert(ron::diagnostic_request(f,0,1));
+        assert(ron::diagnostic_request(f,0,1)); ++details;
         return true;
     }
     void diagnostics(uint64_t,bool);
@@ -87,6 +89,19 @@ int main(){
     assert(session==ron::Session::Recover && !ron::can_write(session));
     assert(ron::telemetry(session) && ron::compatible(session,0,0));
     assert(!ron::compatible(session,1,0) && !ron::compatible(session,0,1));
+    for(auto mode:{ron::Session::Query,ron::Session::Recover,ron::Session::Monitor}) {
+        ODriveCAN d;
+        d._session=mode;
+        for(auto &l:d._link){l.requested=now_us-500; l.reply(now_us);}
+        for(unsigned n=0;n<1000;n++){
+            d.hb(0);d.hb(1);
+            if(n==300 || n==700) d._details_requested=true;
+            d.tick();
+            if(n<300) assert(!d.details);
+            if(n==699) assert(d.details==(mode==ron::Session::Monitor ? 0u:6u));
+        }
+        assert(!d.clears && d.details==(mode==ron::Session::Monitor ? 0u:12u));
+    }
     for(unsigned side:{0u,1u}) for(unsigned fault:{2048u,256u,0x80000000u}){
         ODriveCAN d;
         d.tick();

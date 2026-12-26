@@ -542,6 +542,12 @@ bool ODriveCAN::drive(hrt_abstime now, float right_input, float left_input)
 	}
 
 	if (_state == DriverState::Disarmed) {
+#ifdef RON_UNIFIED
+		if (!_link[0].motion_ready(now) || !_link[1].motion_ready(now)) {
+			enter_fault("unconfirmed drive link", 12);
+			return true;
+		}
+#endif
 		const auto mode = static_cast<odrive_can::ControlMode>(_param_control_mode.get());
 		bool ok = transmit_both(odrive_can::set_controller_mode(configured_node(0), mode),
 					odrive_can::set_controller_mode(configured_node(1), mode));
@@ -694,6 +700,13 @@ void ODriveCAN::service_links(hrt_abstime now)
 			 || _session == ron::Session::Recover)) { return; }
 
 	bool failed[AxisCount]{};
+	bool pair_idle = _state == DriverState::Disarmed || _state == DriverState::FaultLatched;
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		pair_idle &= !_link[i].isolated && !_link[i].stopping
+			     && _axes[i].heartbeat.axis_state == uint8_t(AxisState::Idle)
+			     && ron::fresh(now, _axes[i].heartbeat_timestamp, ron::DriveLink::IdleUs)
+			     && ron::fresh(now, _axes[i].encoder_timestamp, 30000);
+	}
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		auto &link = _link[i];
 		const auto &axis = _axes[i];
@@ -703,7 +716,7 @@ void ODriveCAN::service_links(hrt_abstime now)
 		// One schedule across all CAN writers. Check deadlines even when another axis owns the slot.
 		const bool slot = _link[1 - i].spaced(now);
 		const auto action = link.step(now, axis.heartbeat_timestamp, axis.encoder_timestamp, idle, idle_required,
-					      slot);
+					      slot, pair_idle);
 		if (action == Action::Isolate) {
 			failed[i] = true;
 		} else if (action == Action::Query &&
@@ -1032,6 +1045,16 @@ int ODriveCAN::task_spawn(int argc, char *argv[])
 
 int ODriveCAN::custom_command(int argc, char *argv[])
 {
+#ifdef RON_UNIFIED
+	if (argc == 1 && !strcmp(argv[0], "details")) {
+		auto *driver = static_cast<ODriveCAN *>(desc.object.load());
+		if (!driver || (driver->_session != ron::Session::Query && driver->_session != ron::Session::Recover)) {
+			return PX4_ERROR;
+		}
+		__atomic_store_n(&driver->_details_requested, true, __ATOMIC_RELEASE);
+		return PX4_OK;
+	}
+#endif
 	return print_usage("unknown command");
 }
 
@@ -1058,6 +1081,7 @@ start recover confirm for an explicit idle-only clear, or use PX4 actuator tests
 )DESCR_STR");
 	PRINT_MODULE_USAGE_NAME("odrive_can", "driver");
 #ifdef RON_UNIFIED
+	PRINT_MODULE_USAGE_COMMAND_DESCR("details", "Request one idle diagnostic snapshot in query or recovery");
 	PRINT_MODULE_USAGE_COMMAND_DESCR("start", "monitor | query | recover confirm | sim [fast-dma] | shadow | hardware confirm");
 #else
 	PRINT_MODULE_USAGE_COMMAND("start");

@@ -9,6 +9,8 @@ namespace ron
 struct DriveLink {
 	static constexpr uint64_t PollUs = 100000;
 	static constexpr uint64_t ReplyUs = 80000;
+	static constexpr uint64_t IdleReplyUs = 120000;
+	uint64_t reply_window{ReplyUs};
 	static constexpr uint64_t IdleUs = 150000;
 	static constexpr uint64_t StartupUs = 200000;
 	static constexpr uint64_t SeparationUs = 12000;
@@ -82,25 +84,39 @@ struct DriveLink {
 	bool confirmed(uint64_t now) const
 	{
 		return !isolated && requested && answered > requested && answered <= now
-		       && answered - requested <= ReplyUs;
+		       && answered - requested <= reply_window;
 	}
 
 	void reply(uint64_t now)
 	{
 		// Only the first in-window reply counts. Never let a duplicate
 		// overwrite valid evidence, or a late frame reverse isolation.
-		if (!isolated && requested && answered <= requested && now > requested && now - requested <= ReplyUs) {
+		if (!isolated && requested && answered <= requested && now > requested && now - requested <= reply_window) {
 			answered = now;
 			++replies;
 		}
 	}
 
+	void tighten()
+	{
+		if (requested && answered <= requested) { reply_window = ReplyUs; }
+	}
+
+	// A pending idle transaction must meet the motion budget before
+	// entering closed loop. Never restart its timer or extend it again.
+	bool motion_ready(uint64_t now)
+	{
+		tighten();
+		return !isolated && !stopping && replies && (confirmed(now) || fresh(now, requested, ReplyUs));
+	}
+
 	void expect_idle(uint64_t now)
 	{
+		tighten();
 		if (!stopping) { stopping = now; }
 	}
 
-	Action step(uint64_t now, uint64_t heartbeat, uint64_t encoder, bool idle, bool idle_required, bool slot)
+	Action step(uint64_t now, uint64_t heartbeat, uint64_t encoder, bool idle, bool idle_required, bool slot, bool pair_idle)
 	{
 		if (isolated) { return Action::Wait; }
 		if (!opened) { opened = now; }
@@ -110,13 +126,19 @@ struct DriveLink {
 			return fail(now, fresh(now, heartbeat, IdleUs) ? Failure::Encoder : Failure::Heartbeat);
 		}
 
+		// Tighten outstanding requests as soon as either wheel leaves idle.
+		// A stop or a return to idle never extends an existing transaction.
+		const bool relaxed = pair_idle && idle_required && idle && !stopping;
+		if (!relaxed) { tighten(); }
+		if (idle_required && !idle && !stopping) { return fail(now, Failure::UnexpectedState); }
+
 		// A diagnostic retry is part of the same transaction. Never extend
 		// the original deadline or retry a clear, stop or motion command.
 		if (requested && !confirmed(now)) {
-			if (!fresh(now, requested, ReplyUs)) { return fail(now, Failure::Reply); }
+			if (!fresh(now, requested, reply_window)) { return fail(now, Failure::Reply); }
 			if (!stopping && idle_required && idle && slot && !retried
 			    && (phase_at(now, encoder) == Gap || now - requested >= RetryUs + RetrySlackUs)
-			    && now - requested >= RetryUs && now - requested < ReplyUs) {
+			    && now - requested >= RetryUs && now - requested < reply_window) {
 				return query(now, encoder, true);
 			}
 			return Action::Wait;
@@ -129,7 +151,6 @@ struct DriveLink {
 			if (heartbeat - stopping > IdleUs) { return fail(now, Failure::Stop); }
 			stopping = 0;
 		}
-		if (idle_required && !idle) { return fail(now, Failure::UnexpectedState); }
 		if (!slot) { return Action::Wait; }
 		{
 			// Open the search window early so it cannot extend the normal
@@ -140,6 +161,7 @@ struct DriveLink {
 				return Action::Wait;
 			}
 		}
+		reply_window = relaxed ? IdleReplyUs : ReplyUs;
 		return query(now, encoder, false);
 	}
 };

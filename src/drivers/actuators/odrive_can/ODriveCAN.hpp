@@ -147,6 +147,8 @@ private:
 	uint32_t _sequence{};
 #ifdef RON_UNIFIED
 	uint8_t _battery_axis{};
+	bool _details_requested{};
+	hrt_abstime _details_until{};
 	static constexpr OutputFunction WheelFunctions[2]{OutputFunction::Motor1, OutputFunction::Motor2};
 	ActuatorTest _wheel_test{WheelFunctions};
 	ActuatorTest::SingleMotor _single{};

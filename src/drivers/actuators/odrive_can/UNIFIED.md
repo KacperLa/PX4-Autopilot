@@ -177,11 +177,15 @@ For each diagnostic health poll, look for encoder age 2–5.5 ms during
 the 12 ms preceding the 100 ms due time. This aims for the work tick after
 an encoder batch. The timestamp is the software receive time. The first
 poll can wait up to 12 ms after obtaining a slot. If no gap appears,
-use the next available slot at the due time. Optional diagnostic reads
-wait for both replies and a gap after the last health request. If a reply
+use the next available slot at the due time. In idle query and recovery sessions, `odrive_can details` requests one
+six-frame sweep of encoder errors, controller errors and bus readings.
+The driver waits for both health replies and a gap after the last request,
+spaces reads by at least 50 ms and expires the sweep in one second.
+No continuous detail polling runs at idle. Missing detail stays unknown.
+Active battery supervision continues during normal balancing. If a reply
 is missing, allow one repeat only for an idle axis with fresh feedback.
 Look for a gap from 32 ms, falling back at 44 ms, strictly inside the
-original 80 ms window. Driver status groups requests by encoder age
+original response window. Driver status groups requests by encoder age
 (burst under 2 ms, gap 2–5.5 ms, other above 5.5 ms). A miss records an
 unanswered attempt at retry or timeout. Legacy CAN has no transaction
 ID, so a late first response could satisfy the repeat. These statistics
@@ -195,7 +199,10 @@ dropped response. Verify on the physical board before relying on recovery.
 
 Initial timing choices for the 250 ms watchdog on Ron (pending bench
 validation) are 200 ms for initial acquisition, 30 ms maximum encoder age,
-150 ms maximum heartbeat age, 80 ms for an error response and 150 ms for
+150 ms maximum heartbeat age, 120 ms for an error response only while
+both axes report fresh idle and 80 ms during motion or a pending stop.
+An outstanding idle request tightens before closed-loop entry without
+resetting its original timestamp. Allow 150 ms for
 a fresh idle heartbeat after stop. A missing reply, a failed query write
 or stale feedback isolates that axis until session restart. A late reply
 does not resume polling. A CAN write does not confirm delivery. Idle
