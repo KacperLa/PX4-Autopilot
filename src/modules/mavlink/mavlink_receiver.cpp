@@ -2578,7 +2578,7 @@ MavlinkReceiver::handle_message_tunnel(mavlink_message_t *msg)
 	}
 
 	if (mavlink_tunnel.payload_type == 0 && (memcmp(mavlink_tunnel.payload, "RCG1", 4) == 0
-						|| memcmp(mavlink_tunnel.payload, "RCG2", 4) == 0)) {
+						|| memcmp(mavlink_tunnel.payload, "RCG3", 4) == 0)) {
 		const bool telem1 = _mavlink.get_protocol() == Protocol::SERIAL
 				     && strcmp(_mavlink._device_name, CONFIG_BOARD_SERIAL_TEL1) == 0;
 		ron_balance_cg_s cg{};

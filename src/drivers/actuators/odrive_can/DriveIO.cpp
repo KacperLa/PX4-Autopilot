@@ -28,18 +28,25 @@ void ODriveCAN::publish_snapshot(hrt_abstime now)
 	_feedback_pub.publish(w);
 }
 
-void ODriveCAN::service_motion(hrt_abstime now)
+void ODriveCAN::service_motion()
 {
+	// The rate controller can preempt this queue during CAN processing.
+	// Sample time after copying inputs so a new command cannot appear future-dated.
+	const bool bench_session = _session == ron::Session::Hardware && !_param_balance.get();
+	ron_drive_command_s cmd{};
+	const bool received = !bench_session && _command_sub.update(&cmd) && cmd.session == _session_id;
 	actuator_armed_s armed{};
 	vehicle_status_s status{};
 	_armed_sub.copy(&armed);
 	_status_sub.copy(&status);
+	const hrt_abstime now = hrt_absolute_time();
 	const bool idle = _state == DriverState::Disarmed;
-	const auto gate = ron::gate(now, armed, status, _saw_disarm, idle, _state == DriverState::FaultLatched);
+	const auto gate = ron::gate(now, armed, status, _saw_disarm, idle, _state == DriverState::FaultLatched,
+				    _state == DriverState::Active && _session == ron::Session::Hardware);
 	const bool disarmed = ron::disarmed(now, armed, status);
 	if (disarmed) { _saw_disarm = true; }
 	const bool transient = _detail[0].trip || _detail[1].trip;
-	if (_session == ron::Session::Hardware && !_param_balance.get()) {
+	if (bench_session) {
 		const auto elapsed = now - _balance_tick;
 		_balance_tick = now;
 		bench(now, disarmed && ron::test_allowed(armed, status), transient, elapsed);
@@ -61,13 +68,25 @@ void ODriveCAN::service_motion(hrt_abstime now)
 	const bool shadow = _session == ron::Session::Shadow;
 	const bool healthy = !transient && axes_ready(now) && ron::encoder_fresh(now, _axes[0].encoder_timestamp)
 			     && ron::encoder_fresh(now, _axes[1].encoder_timestamp);
-	ron_drive_command_s cmd{};
-	const bool received = _command_sub.update(&cmd) && cmd.session == _session_id;
 	const bool current = received && ron::current_command(cmd, now, _session_id, _last_command, uint8_t(_state), gate);
+	const auto previous_stamp = _last_command;
 	const auto age = now - (_last_command ? _last_command : _first_feedback);
-	if (configuration_changed() || (shadow && !disarmed) || gate == ron::Gate::Fault
+	if (disarmed && idle && healthy && gate == ron::Gate::Disarmed && !shadow
+	    && (!received || (current && !cmd.authorized && !cmd.fault))
+	    && age <= (_last_command ? 8000u : 12000u) && reload_gain(now)) {
+		restart_disarmed(now);
+		return;
+	}
+
+	if ((!disarmed && _clear.sent && _clear.result != 2) || configuration_changed() || (shadow && !disarmed) || gate == ron::Gate::Fault
 	    || (gate == ron::Gate::Disarmed && (!disarmed || !idle))) {
-		enter_fault("authority changed", 1);
+		// Only classify the transition out of active balance. A historical
+		// disarm reason cannot make a later authority failure recoverable.
+		const bool timeout = disarmed && gate == ron::Gate::Disarmed && healthy && !configuration_changed()
+				     && _state == DriverState::Active && _session == ron::Session::Hardware
+				     && ron::fresh(now, _last_control_update, 8000) && ron::fresh(now, status.timestamp, 20000)
+				     && ron::preflight_disarm(armed, status);
+		enter_fault(timeout ? "preflight timeout" : "authority changed", timeout ? ron::PreflightDisarm : 1);
 	} else if (!idle && !healthy) {
 		enter_fault("wheel feedback lost", 3);
 	} else if ((received && !current) || age > (_last_command ? 8000u : 12000u)) {
@@ -76,7 +95,11 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		if (_last_command && now - _last_command > _peak_interval) { _peak_interval = now - _last_command; }
 		_last_command = cmd.timestamp;
 		if (cmd.fault) {
-			enter_fault("controller inhibit", cmd.fault);
+			enter_fault("controller inhibit", cmd.fault == ron::PreflightDisarm ? 11 : cmd.fault);
+		} else if (gate == ron::Gate::Run && _state == DriverState::Active && cmd.timestamp < status.nav_state_timestamp) {
+			// A pending mixer result can straddle Manual/Hold. Do not apply it
+			// or let it extend the existing controller deadline.
+			_last_command = previous_stamp;
 		} else if (gate == ron::Gate::Run) {
 			if (_session != ron::Session::Hardware || !healthy || !configuration_valid()
 			    || _param_control_mode.get() != int32_t(odrive_can::ControlMode::Torque)
@@ -101,7 +124,7 @@ void ODriveCAN::service_motion(hrt_abstime now)
 		if (_revoked) { t.phase = 6; t.valid = false; }
 		log_outputs(now, t);
 	}
-	diagnostics(now, false);
+	diagnostics(now, disarmed && idle && watchdog_pair(now));
 	publish_snapshot(now);
 	_detail[0].trip = _detail[1].trip = false;
 	report_feedback(now);

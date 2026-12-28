@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "CANSimple.hpp"
+#include "BalanceCg.hpp"
 #include "Session.hpp"
 #include "DriveLink.hpp"
 #include "DiagnosticRequest.hpp"
@@ -62,6 +63,14 @@ static ssize_t test_write(int fd, const void *buf, size_t n) {
 	return n;
 }
 struct parameter_update_s {};
+struct FloatParam {
+    float cached{},live{};
+    float get() const {return cached;}
+    const float &reference() const {return cached;}
+    const float *handle() const {return &live;}
+    void set(float n){cached=n;}
+};
+static inline int param_get(const float *p,float *v){*v=*p;return 0;}
 struct FakeParam {
 	int cached{}, live{};
 	int get() const {return cached;}
@@ -93,13 +102,17 @@ struct ODriveCAN {
 		bool updated() const {return pending;}
 		bool update(parameter_update_s *) {pending=false;return true;}
 	} _parameter_update_sub;
+	bool _boot_wait{}, _boot_poll{};
 	bool _config_changed{};
 	bool configuration_changed();
+	bool reload_gain(hrt_abstime);
 CPP
 # Mirror every cached driver parameter and check each can trip the guard.
 params=$(sed -nE 's/.*\) (_param_[a-z0-9_]+),?$/\1/p' ODriveCAN.hpp)
 test -n "$params"
-for name in $params; do echo "FakeParam $name;"; done >> "$work/test.cpp"
+for name in $params; do
+ case "$name" in _param_kp|_param_kd|_param_kv|_param_ky|_param_trim) echo "FloatParam $name;";; *) echo "FakeParam $name;";; esac
+done >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 
 	uint64_t _last_feedback{}, _last_idle_command{};
@@ -127,7 +140,7 @@ cat >> "$work/test.cpp" <<'CPP'
 #define write test_write
 CPP
 sed -n '/^void ODriveCAN::receive_frames()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
-sed -n '/^bool ODriveCAN::configuration_changed()/,/^}/p; /^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
+sed -n '/^bool ODriveCAN::reload_gain(/,/^}/p; /^bool ODriveCAN::configuration_changed()/,/^}/p; /^void ODriveCAN::monitor()/,/^}/p; /^bool ODriveCAN::send_zero_and_idle()/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 sed -n '/^bool ODriveCAN::open_can()/,/^}/p; /^void ODriveCAN::close_can()/,/^}/p; /^bool ODriveCAN::transmit(/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main() {
@@ -148,12 +161,42 @@ cat >> "$work/test.cpp" <<'CPP'
 		d._parameter_update_sub.pending = true;
 		assert(d.configuration_changed());
 	}
+	{
+		ODriveCAN d;
+		d._param_control_mode=d._param_balance={1,1};
+		d._param_kp=d._param_kd=d._param_kv={1,1};
+		for(auto &a:d._axes){a.heartbeat.axis_state=1;a.encoder_timestamp=250000;}
+		for(auto &l:d._link)l.answered=249000;
+		d._param_kp.live=2;
+		d._parameter_update_sub.pending=true;
+		for(int i=0;i<11;++i){
+			auto bad=d;
+			if(i==0)bad.disarmed=false;
+			if(i==1)bad._revoked=true;
+			if(i==2)bad._param_kp.live=0;
+			if(i==3)bad._param_kp.live=NAN;
+			if(i==4)bad._param_ky.live=1;
+			if(i==5)bad._param_speed_limit.live=1;
+			if(i==6)bad._axes[0].encoder.velocity_turns_s=.04f;
+			if(i==7)bad._link[1].isolated=true;
+			if(i==8)bad._axes[1].heartbeat.axis_state=8;
+			if(i==9)bad._session=ron::Session::Shadow;
+			if(i==10)bad._boot_wait=true;
+			assert(!bad.reload_gain(250000) && bad.configuration_changed());
+		}
+		assert(d.reload_gain(250000) && !d.configuration_changed() && d._param_kp.get()==2.f);
+	}
 	auto frame = odrive_can::set_input_torque(0, 0.f);
 	fail_open = true;
 	assert(!driver.open_can() && !driver.transmit(frame));
 	fail_open = false;
 	for (int i = 0; i < 2; ++i) {
 		assert(driver.open_can());
+		driver._boot_wait = true;
+		assert(!driver.transmit(odrive_can::set_input_torque(0, 1.f)));
+		assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::ClosedLoopControl)));
+		assert(!driver.transmit({3,8,{},true}));
+		driver._boot_wait = false;
 		assert(driver.transmit(frame));
 		odrive_can::Frame rtr{3,4,{},true};
 		assert(driver.transmit(rtr));
@@ -164,6 +207,15 @@ cat >> "$work/test.cpp" <<'CPP'
 		assert(!driver.transmit(frame));
 	}
 	assert(opens == 2 && closes == 2 && writes == 6);
+	{ auto d=driver; d._fd=11; d._boot_wait=d._boot_poll=true;
+		for(unsigned id=0;id<64;++id){
+			assert(d.transmit({uint16_t(id),8,{},true})==(id==3||id==35));
+			assert(!d.transmit({uint16_t(id),0,{},false}));
+			assert(!d.transmit({uint16_t(id),8,{},false}));
+		}
+		d._clear_window=true; assert(d.transmit({24,0,{},false}));
+		d.disarmed=false; assert(!d.transmit({24,0,{},false}));
+	}
 	for (auto mode : {ron::Session::Sim, ron::Session::Off}) {
 		driver._session = mode;
 		assert(!driver.open_can());
@@ -191,13 +243,32 @@ cat >> "$work/test.cpp" <<'CPP'
 	driver._revoked=false;
 	driver.close_can();
 	driver._session = ron::Session::Shadow;
-	assert(driver.open_can() && last_access == O_RDONLY);
+	assert(driver.open_can() && last_access == O_RDWR);
 	assert(!driver.transmit(frame));
 	assert(!driver.transmit(odrive_can::set_input_velocity(0, .1f)));
+	// Only GetMotorError RTRs for the mapped pair can pass in shadow.
+	driver._clear_window = true;
+	for (unsigned id = 0; id <= 0x7ff; ++id) {
+		for (unsigned len : {0u, 4u, 8u}) {
+			for (bool rtr : {false, true}) {
+				const bool allowed = rtr && len == 8 && (id == 3 || id == 35);
+				assert(driver.transmit({uint16_t(id), uint8_t(len), {}, rtr}) == allowed);
+			}
+		}
+	}
+	driver._clear_window = false;
+	for (bool *block : {&driver._revoked, &driver._config_changed, &driver._link[0].isolated}) {
+		*block = true;
+		assert(!driver.transmit({3,8,{},true}));
+		*block = false;
+	}
+	driver.disarmed = false;
 	assert(!driver.transmit({3,8,{},true}));
+	driver.disarmed = true;
+	assert(!driver.send_zero_and_idle());
 	assert(!driver.transmit(odrive_can::set_axis_state(1, odrive_can::AxisState::Idle)));
 	driver.close_can();
-	assert(writes == 7 && opens == 4 && closes == 4);
+	assert(writes == 12 && opens == 4 && closes == 4);
 	for (auto session : {ron::Session::Monitor, ron::Session::Query, ron::Session::Recover}) {
 		driver._session = session;
 		assert(driver.open_can() && last_access == O_RDWR);

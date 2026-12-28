@@ -61,16 +61,14 @@ fn input(line: &str) -> Result<Vec<f32>> {
             .map(str::parse::<f32>)
             .collect::<Result<Vec<_>, _>>()?;
         ensure!(
-            values.len() == 8
+            values.len() == 6
                 && values.iter().all(|x| x.is_finite())
                 && values[0].abs() <= 0.5
                 && (0.05..=3.).contains(&values[1])
                 && values[2].abs() <= 2.
                 && values[3].abs() <= 5.
                 && (0.0..=100.).contains(&values[4])
-                && (0.8..=1.).contains(&values[5])
-                && values[6].abs() <= 10.
-                && values[7].abs() <= 2.,
+                && (0.8..=1.).contains(&values[5]),
             "invalid motion sample"
         );
         return Ok(values);
@@ -86,7 +84,7 @@ fn correction(id: u8, echo: u64, values: &[f32]) -> MavMessage {
         payload_length: (12 + 4 * values.len()) as u8,
         ..Default::default()
     };
-    t.payload[..4].copy_from_slice(if values.len() == 8 { b"RCG2" } else { b"RCG1" });
+    t.payload[..4].copy_from_slice(if values.len() == 6 { b"RCG3" } else { b"RCG1" });
     t.payload[4..12].copy_from_slice(&echo.to_le_bytes());
     for (chunk, value) in t.payload[12..]
         .as_chunks_mut::<4>()

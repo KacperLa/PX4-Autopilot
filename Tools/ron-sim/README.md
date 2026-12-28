@@ -52,7 +52,7 @@ flashes, arms, starts drives, changes parameters or falls back to local control.
 
 The Jetson sends a MAVLink 2 TUNNEL from 254/191 to 1/1 every 4 ms. The
 little-endian RHI1 request carries a sequence, lean, rates, signed wheel speeds,
-CG offset, speed and yaw references, and an inhibit. A 40-byte RHO1 reply
+CG offset, two reserved zero words, and an inhibit. A 40-byte RHO1 reply
 echoes the sequence, torques, trip, warnings and four control terms.
 Sequence zero begins an episode. A trip latches zero until the next episode.
 The plant holds the previous torque between replies. Missing, malformed or
@@ -204,7 +204,7 @@ and separately flags yaw/encoder disagreement. It never controls torque.
 The optional hil-suite transport requires the new unified firmware and an
 explicit disarmed simulation session with motor power isolated. It uses
 lockstep simulation time and reports late steps. It does not establish
-real-time performance. The current installed firmware predates this protocol.
+real-time performance.
 RVC1 carries the simulation sample and four fixed eight-byte CANSimple frames
 with little-endian IDs, ordered by right then left, heartbeat then encoder.
 ID 65535 marks a missing frame. RVO1 appends two cause masks and two raw
@@ -245,12 +245,12 @@ Simulated inertia, slip and IMU noise still need hardware validation.
 
 ### Pixhawk odometry comparison
 
-With the unified image and a confirmed disarmed simulation session, start a
-fresh ron-px4 hil bridge with a private socket and isolated CData registry.
-Set RON_PX4_SOCKET to that socket and run the release binary with
-`hil-odom ramp`, `hil-odom reverse`, `hil-odom circle` or `hil-odom square`.
-Each invocation needs a new bridge. This opt-in path runs the estimate on
-the Pixhawk. Legacy hil-suite keeps its original packet lengths.
+Scripted driving cases (including hil-odom trajectories) are offline only.
+HIL accepts steering exclusively via PX4 selected manual input. The HIL suite
+runs fault-left, fault-right, kill, bus-loss, tip, arm-delay and arm-drop.
+Fault probes use a small initial lean instead of steering. Other fixtures are
+reported as skipped. Sensor packets reserve bytes 40–47 as zero. The inhibit
+word at byte 48 retains its shutdown function.
 RVC2 appends float32 integrated FRD gyro heading at byte 92. RVO2 adds
 a 60 byte ROM1 record at byte 56. The controller receives no reference XY.
 The timing counter measures lockstep iterations over 4 ms, without dropping

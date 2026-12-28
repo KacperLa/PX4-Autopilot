@@ -33,7 +33,7 @@ inline bool addressed(bool telem1, unsigned system, unsigned component, unsigned
 template<class Sample>
 bool decode(const uint8_t *p, unsigned length, Sample &s)
 {
-	const bool extended = length == 44 && memcmp(p, "RCG2", 4) == 0;
+	const bool extended = length == 36 && memcmp(p, "RCG3", 4) == 0;
 
 	if (!extended && (length != 20 || memcmp(p, "RCG1", 4) != 0)) {
 		return false;
@@ -42,7 +42,7 @@ bool decode(const uint8_t *p, unsigned length, Sample &s)
 	memcpy(&s.echo, p + 4, 8);
 	memcpy(&s.forward, p + 12, 4);
 	memcpy(&s.height, p + 16, 4);
-	s.cg_velocity = s.reaction = s.payload_kg = s.speed = s.yaw = 0.f;
+	s.cg_velocity = s.reaction = s.payload_kg = 0.f;
 	s.confidence = 1.f;
 
 	if (extended) {
@@ -50,8 +50,6 @@ bool decode(const uint8_t *p, unsigned length, Sample &s)
 		memcpy(&s.reaction, p + 24, 4);
 		memcpy(&s.payload_kg, p + 28, 4);
 		memcpy(&s.confidence, p + 32, 4);
-		memcpy(&s.speed, p + 36, 4);
-		memcpy(&s.yaw, p + 40, 4);
 	}
 	return true;
 }

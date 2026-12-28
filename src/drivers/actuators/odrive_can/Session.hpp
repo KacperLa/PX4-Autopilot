@@ -6,6 +6,16 @@ namespace ron
 {
 enum class Session : uint8_t { Off, Sim, Shadow, Hardware, Monitor = 6, Query, Recover };
 
+// Never allow the disarmed velocity bench path on automatic startup.
+inline Session boot_session(int enable, int shadow, bool torque)
+{
+	if (shadow != 0) { return Session::Off; }
+
+	if (enable == 0) { return Session::Monitor; }
+
+	return enable == 1 && torque ? Session::Hardware : Session::Off;
+}
+
 inline bool fast_sim_requested(int argc, char *argv[])
 {
 	return argc == 3 && !strcmp(argv[1], "sim") && !strcmp(argv[2], "fast-dma");

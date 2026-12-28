@@ -14,7 +14,7 @@ class Stage final : public ModuleBase, public px4::ScheduledWorkItem
 {
 public:
 	static Descriptor desc;
-	Stage() : ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::hp_default) {}
+	Stage() : ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::rate_ctrl) {}
 
 	static int spawn(int argc, char **)
 	{

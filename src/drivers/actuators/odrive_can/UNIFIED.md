@@ -5,9 +5,14 @@ simulation sessions share one controller, torque mixer and guard.
 
 ## Session model
 
-Start with the robot supported, motor power physically isolated and the
-Pixhawk disarmed. On the unified target, there is no automatic output
-session, and the standard rover startup script leaves the driver stopped. A saved parameter never selects a session. No generic actuator
+Support the robot and disarm the Pixhawk. Disconnect motor power for
+setup. For live feedback, idle recovery and shadow, Ron's ODrive shares
+power with the motors. Restrain the chassis, suspend both wheels free
+of contact, keep hands clear and have the independent cutoff within
+reach. Treat the drives as energized throughout. Verify both axes are
+idle and stationary before recovery or shadow. The Ron board startup script starts the
+estimator, mixer, controller and guarded boot driver when shadow, HITL
+and automatic arming are off. Boot does not arm the robot. No generic actuator
 message grants a session either. Verify the installed revision before
 working with it. PX4 shell access is privileged. The literal confirmation
 argument prevents accidental activation, not malicious access. Isolate
@@ -26,7 +31,7 @@ no kill, lockdown, termination, calibration or failsafe flags.
 | --- | --- | --- |
 | 0 | Off | No session. A bare start fails. |
 | 1 | `odrive_can start sim` | MuJoCo inputs over TELEM1, torque replies to the simulator. No CAN open. |
-| 2 | `odrive_can start shadow` | Live sensors and passive wheel feedback. Read-only CAN descriptor, no driver frame writes. |
+| 2 | `odrive_can start shadow` | Live sensors and cyclic wheel feedback. Only GetMotorError remote requests to the idle pair are allowed. |
 | 3 | Hardware | Requires explicit confirmation and shadow disabled. With balance enabled, only the armed torque pipeline can drive. With balance disabled and velocity configured, only the restricted disarmed PX4 actuator test is accepted. See COMMISSIONING.md. |
 | 4, 5 | Reserved | Former wheel selectors are rejected. |
 | 6 | `odrive_can start monitor` | Driver alone. Read-write descriptor, all application frames blocked, including stop. |
@@ -41,12 +46,56 @@ timeout or fetch telemetry that is only available by remote request.
 
 ### Physical work items and messages
 
-On the unified board target these four modules are separate scheduled work
-items on the same NuttX `hp_default` queue. They share a thread and address
-space. Only the driver opens CAN. Start `ron_controller` and `ron_mixer`
-before shadow or balancing, and stop the driver first. Start
-`ron_estimator` separately for physical odometry, including in monitor
-mode. It has no motor authority and is optional for balancing.
+The balance controller and mixer run on PX4's `rate_ctrl` work queue,
+at the same priority as multicopter rate control and control allocation.
+The CAN driver runs on its own `ron_can` queue one priority level above
+`nav_and_controllers` and below `rate_ctrl`. Odometry stays on `hp_default`.
+Use `work_queue status` during shadow to check the assignments. The driver
+samples validation time after copying commands because the controller
+can preempt the driver. The 4 ms control period and command deadlines
+are unchanged. Only the driver opens CAN. Start `ron_controller` and `ron_mixer`
+before shadow or balancing, and stop the driver first. The estimator has no motor
+authority. For manually started sessions it runs separately.
+
+### Indoor Hold and wheel odometry
+
+Ron starts balancing in Manual only. In an active hardware session,
+PX4 Hold (AUTO_LOITER) rejects steering and targets zero speed and turn.
+There is no Navigator path or global position target. An independent
+attitude and wheel feedback check still gates torque. A true failsafe,
+kill, termination or invalid balance feedback can still remove torque.
+
+PX4's existing `NAV_RCL_ACT=7` requests a regular Hold transition on
+the falling edge of manual input after `COM_RC_LOSS_T`. Return (2)
+does not enable this behavior. Only for this opt-in, with an armed
+rover and a healthy active balance report no older than 100 ms, Commander
+exempts Hold from local altitude and local/global position requirements.
+The exception cannot start balance or arm the robot. Hold is excluded from
+the remembered post-disarm mode. The estimator validity flags retain
+their actual values. Other modes keep their requirements.
+
+The matching Ron bridge stops sending manual packets after loss of an
+opted-in active session and locks steering through reconnect until disarm.
+Explicit stop and startup abort remain separate. The Pixhawk can detect
+silence independently if the companion dies. Any other continuous manual
+input source can mask that silence.
+
+`ron_odometry` is segment-relative wheel travel corrected for pitch.
+Optional `ODRV_HOLD_P` (default zero) captures a resting axle position
+after 250 ms and applies only a small longitudinal correction. Stale data,
+a segment change, excessive yaw disagreement or displacement over 10 cm
+disables the correction for the rest of that Hold. Slip can go undetected.
+
+Optional `ODRV_OD_AID` (default off) publishes body FRD velocity to
+`vehicle_visual_odometry` at up to 50 Hz. This requires exclusive use
+of that input. EKF2 velocity fusion is separately gated by `EKF2_EV_CTRL`
+(velocity only, value 4). The position and orientation fields are unknown.
+Wheel velocity does not provide a global origin. Hold operates directly
+on local wheel feedback independently of EKF2 velocity fusion.
+
+Host tests cover the mode requirements, simulated feedback and bridge
+loss. They do not establish physical stability, timing under load, wheel
+calibration, estimator innovations or actual Commander behavior on link loss.
 
 ```mermaid
 flowchart LR
@@ -54,16 +103,22 @@ flowchart LR
     A[vehicle_attitude] --> C
     A --> E
     G[vehicle_angular_velocity] --> C
-    R[ron_balance_setpoint + ron_balance_cg] --> C
+    R[manual_control_setpoint + ron_balance_cg] --> C
     S[actuator_armed + vehicle_status] --> C
     S --> D
-    subgraph Q["hp_default · uORB handoffs"]
+    subgraph Q["rate_ctrl"]
       C[ron_controller] -->|ron_effort| M[ron_mixer]
       M -->|ron_wheel_demand| C
-      C -->|ron_drive_command| D[odrive_can]
-      D -->|ron_drive_feedback| C
-      D -->|ron_drive_feedback| E[ron_estimator]
     end
+    subgraph CAN["ron_can"]
+      D[odrive_can]
+    end
+    subgraph F["hp_default"]
+      E[ron_estimator]
+    end
+    D -->|ron_drive_feedback| E
+    C -->|ron_drive_command| D
+    D -->|ron_drive_feedback| C
     E --> O[ron_odometry]
     D --> T[ron_drive_status + wheel_encoders + ron_balance_trace]
     C --> B[ron_balance_status]
@@ -103,7 +158,7 @@ of controller availability. See the timing details below.
 
 ### Simulation
 
-The receiver publishes observations and references on `ron_control_sample`.
+The receiver publishes observations on `ron_control_sample`.
 Only the controller assembles the tuned input, submits effort to the mixer,
 validates the returned torque and advances the guard. A simulated cycle
 returns `ron_sim_reply` to the receiver, never a physical drive command.
@@ -120,8 +175,11 @@ Shadow requires ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Missing cyclic encoder
 or heartbeat data prevents a valid shadow calculation. The drive must
 already be idle. Shadow cannot idle it, clear faults or request missing
 telemetry. Only the dedicated recovery session accepts a clear.
-Read-only CAN means no application writes. It does not mean electrical
-listen-only mode at the transceiver. A revoked motion session requests zero and idle once.
+Shadow uses the shared watchdog scheduler while disarmed, with fresh
+feedback and healthy idle heartbeats from both axes. It sends no state,
+mode, setpoint or clear commands. A stale or non-idle axis blocks polling
+for the pair. Session revocation stops shadow polling. Monitor remains
+passive. A revoked hardware motion session requests zero and idle once.
 The driver checks each subsequent idle acknowledgement separately. Treat unacknowledged writes as
 unknown drive state. Retain the independent ODrive watchdog and cutoff.
 
@@ -175,14 +233,14 @@ flowchart TD
     D -->|New authorized session required| H
 ```
 
-In hardware, query and recovery sessions the CAN work item requests
+In hardware, shadow, query and recovery sessions the CAN work item requests
 GetMotorError from each communicating axis every 100 ms. The driver
 uses the response timestamp independently of the error bits. Faults still
 inhibit motion. The same check covers the inactive wheel during a bench
-pulse. Monitor, shadow and simulation never send physical queries. No
+pulse. Monitor and simulation never send physical queries. No
 traffic is guaranteed while the driver is stopped or between sessions.
 
-All three share one scheduler. Stagger motor-error requests by at least 12 ms.
+All four polling sessions share one scheduler. Stagger motor-error requests by at least 12 ms.
 For each diagnostic health poll, look for encoder age 2–5.5 ms during
 the 12 ms preceding the 100 ms due time. This aims for the work tick after
 an encoder batch. The timestamp is the software receive time. The first
@@ -259,7 +317,7 @@ mapping as hardware and shadow. Each session snapshots the four gains, trim,
 wheel signs, speed, torque, slew, tilt and rate limits and both guard timers.
 Changing a shared tuning or geometry setting revokes the session. Stop and restart it while
 disarmed to load new values. Unconfigured tuning produces a trip with zero
-torque. HIL keeps the 4 ms model clock and simulated CG and references.
+torque. HIL keeps the 4 ms model clock and simulated CG. Only selected PX4 manual controls steer Ron. Sensor packet bytes 40 through 47 must be zero. The inhibit word still trips the controller.
 Physical enable, arming and output authority remain separate from tuning.
 The same Rust math executes, but HIL bypasses the live estimator,
 physical sampling timer, production CAN and arming path. Results do not
@@ -273,9 +331,11 @@ After the unified build, run `bash test-stages.sh` for the fake CAN command cons
 
 Before powered testing, verify the unified image on an isolated bench.
 Check disarmed reboot with no automatic session, repeat simulation and
-link loss, observe no application frames from this driver in sim and
-shadow using an independent CAN monitor, check shadow telemetry and
-command inhibition, then verify shutdown and fresh session requirements.
+link loss and use an independent CAN monitor. Expect no driver frames in
+simulation. In shadow, verify only GetMotorError RTRs (DLC 8) to both
+configured nodes, increasing reply counts and valid traces with zero sent
+torque over multiple watchdog periods. Verify polling stops on shutdown
+and session revocation. Check fresh session requirements.
 Treat every step as unverified until measured. Never qualify real motion
 from a simulated pass.
 

@@ -8,6 +8,21 @@ namespace ron
 {
 enum class Gate { Disarmed, Wait, Run, Fault };
 
+inline constexpr uint8_t PreflightDisarm = 13;
+
+inline bool recoverable_stop(uint8_t id)
+{
+	return id == 5 || id == PreflightDisarm;
+}
+
+template<class Armed, class Status>
+bool preflight_disarm(const Armed &armed, const Status &status)
+{
+	return !armed.kill && !armed.termination && !armed.lockdown && !armed.in_esc_calibration_mode
+	       && !status.failsafe && status.nav_state == Status::NAVIGATION_STATE_MANUAL
+	       && status.latest_disarming_reason == Status::ARM_DISARM_REASON_PREFLIGHT_INACTION;
+}
+
 // Encoded as two independent parameters so a partial update cannot enable
 // output while shadow is selected. Invalid combinations fail closed.
 enum class Authority { Off, Shadow, Balance };
@@ -25,7 +40,7 @@ inline bool fresh(uint64_t now, uint64_t stamp, uint64_t age)
 }
 
 template<class Armed, class Status>
-Gate gate(uint64_t now, const Armed &armed, const Status &status, bool saw_disarm, bool idle, bool latched)
+Gate gate(uint64_t now, const Armed &armed, const Status &status, bool saw_disarm, bool idle, bool latched, bool balancing = false)
 {
 	const bool valid = fresh(now, armed.timestamp, 750000) && fresh(now, status.timestamp, 750000);
 
@@ -42,6 +57,10 @@ Gate gate(uint64_t now, const Armed &armed, const Status &status, bool saw_disar
 		return idle ? Gate::Wait : Gate::Fault;
 	}
 
+	// Hold may continue an existing balance session, never start one.
+	if (balancing && !idle && status.nav_state == Status::NAVIGATION_STATE_AUTO_LOITER) {
+		return Gate::Run;
+	}
 	return status.nav_state == Status::NAVIGATION_STATE_MANUAL ? Gate::Run : Gate::Fault;
 }
 

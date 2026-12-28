@@ -11,7 +11,7 @@ struct Armed {
 	bool armed{true}, kill{}, termination{}, lockdown{}, in_esc_calibration_mode{};
 };
 struct Status {
-	enum { ARMING_STATE_ARMED = 2, ARMING_STATE_DISARMED = 1, NAVIGATION_STATE_MANUAL = 0 };
+	enum { ARMING_STATE_ARMED = 2, ARMING_STATE_DISARMED = 1, NAVIGATION_STATE_MANUAL = 0, NAVIGATION_STATE_AUTO_LOITER = 4 };
 	uint64_t timestamp{now};
 	int arming_state{ARMING_STATE_ARMED};
 	int nav_state{NAVIGATION_STATE_MANUAL};
@@ -100,7 +100,7 @@ struct Sample {
 	uint64_t echo;
 	float forward;
 	float height;
-	float cg_velocity{}, reaction{}, payload_kg{}, confidence{1.f}, speed{}, yaw{};
+	float cg_velocity{}, reaction{}, payload_kg{}, confidence{1.f};
 };
 
 TEST(ArmCompensation, RejectsWrongRouteAndMalformedPackets)
@@ -315,14 +315,13 @@ TEST(ArmCompensation, ExtendedBoundsConfidenceAndTimeout)
 {
 	ron::Compensation cg{};
 	Sample s{now, now-1, 0.f, .5f};
-	s.speed = 1.f;
 	s.cg_velocity = .2f;
 	s.payload_kg = 1.f;
 	s.reaction = .1f;
 	cg.remember(s.echo);
 	cg.update(now, 0, 4000, 2, .05f, .1f, 200, &s);
 	EXPECT_FALSE(cg.current);
-	ASSERT_TRUE(cg.limits(.05f, .1f, 1.f, 1.f));
+	ASSERT_TRUE(cg.limits(.05f, .1f));
 	s.confidence = .5f;
 	cg.update(now, 0, 4000, 2, .05f, .1f, 200, &s);
 	EXPECT_FALSE(cg.current);
@@ -333,7 +332,6 @@ TEST(ArmCompensation, ExtendedBoundsConfidenceAndTimeout)
 	EXPECT_FLOAT_EQ(cg.reaction, .1f);
 	cg.update(now+201000, 0, 4000, 2, .05f, .1f, 200, &s);
 	EXPECT_FALSE(cg.current);
-	EXPECT_EQ(cg.speed, 0.f);
 	EXPECT_EQ(cg.reaction, 0.f);
 }
 
@@ -355,17 +353,17 @@ TEST(ArmCompensation, ExtendedWireCompatibility)
 	memcpy(p+12, fields, sizeof(fields));
 	Sample s{};
 	EXPECT_FALSE(ron::decode(p, 43, s));
-	ASSERT_TRUE(ron::decode(p, 44, s));
+	EXPECT_FALSE(ron::decode(p, 44, s));
+	p[3]='3';
+	EXPECT_FALSE(ron::decode(p, 44, s));
+	ASSERT_TRUE(ron::decode(p, 36, s));
 	EXPECT_FLOAT_EQ(s.cg_velocity,.2f);
 	EXPECT_FLOAT_EQ(s.reaction,-.01f);
 	EXPECT_FLOAT_EQ(s.payload_kg,1.2f);
 	EXPECT_FLOAT_EQ(s.confidence,.95f);
-	EXPECT_FLOAT_EQ(s.speed,.3f);
-	EXPECT_FLOAT_EQ(s.yaw,-.25f);
 	p[3]='1';
 	ASSERT_TRUE(ron::decode(p,20,s));
 	EXPECT_FLOAT_EQ(s.reaction,0.f);
-	EXPECT_FLOAT_EQ(s.speed,0.f);
 	EXPECT_FLOAT_EQ(s.confidence,1.f);
 }
 
@@ -556,4 +554,50 @@ TEST(BalanceWire, UnwrappedWheelTelemetry)
 	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 16), -20.f);
 	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 20), 1.f);
 	EXPECT_FLOAT_EQ(odrive_can::get_le<float>(bytes + 24), -2.f);
+}
+
+#include "ControlSample.hpp"
+TEST(ManualSteering, OnlyFreshSelectedInputAfterCenter)
+{
+	struct {
+		bool valid{true};
+		uint64_t timestamp_sample{now};
+		float pitch{1.f}, yaw{};
+		uint8_t data_source{2}, source_component_id{191};
+		uint32_t source_system_id{1};
+	} m;
+	ron::ManualSteering sticks{};
+	BalanceInput in{};
+	in.speed_limit = 1.f;
+	auto apply = [&](uint64_t t, float v, float yaw) {
+		sticks.apply(in, m, t, now - 1);
+		EXPECT_FLOAT_EQ(in.speed_sp, v);
+		EXPECT_FLOAT_EQ(in.yaw_sp, yaw);
+	};
+	apply(now, 0, 0);
+	m.pitch = 0;
+	apply(now, 0, 0);
+	m.timestamp_sample += 40000;
+	m.pitch = .5f;
+	m.yaw = -.5f;
+	apply(m.timestamp_sample, .25f, -1.f);
+	m.pitch = -1.f;
+	m.yaw = 1.f;
+	apply(++m.timestamp_sample, -.5f, 2.f);
+	m.source_component_id++;
+	apply(m.timestamp_sample, 0, 0);
+	m.pitch = m.yaw = 0;
+	apply(++m.timestamp_sample, 0, 0);
+	m.pitch = 1.f;
+	apply(m.timestamp_sample + 100001, 0, 0);
+	m.timestamp_sample += 110000;
+	apply(m.timestamp_sample, 0, 0);
+	m.pitch = 0;
+	apply(++m.timestamp_sample, 0, 0);
+	m.pitch = NAN;
+	m.yaw = 1;
+	apply(++m.timestamp_sample, 0, 0);
+	m.pitch = .5f;
+	m.valid = false;
+	apply(++m.timestamp_sample, 0, 0);
 }

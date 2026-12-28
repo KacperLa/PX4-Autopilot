@@ -61,6 +61,10 @@ impl Direct {
         })
     }
     fn exchange(&mut self, t: TUNNEL_DATA) -> Result<TUNNEL_DATA> {
+        ensure!(
+            t.payload[40..48] == [0; 8],
+            "HIL steering requires PX4 manual control"
+        );
         let start = Instant::now();
         mavlink::write_v2_msg(
             &mut self.write,
@@ -176,18 +180,17 @@ pub fn run(args: &[String]) -> Result<()> {
     ensure!(unsafe { load_plant(path.as_ptr()) } != 0);
     ensure!(args.len() <= 2 && args.get(1).is_none_or(|x| CASES.contains(&x.as_str())));
     let hil_odom = args[0] == "hil-odom";
-    let mut wire = if hil_odom {
-        ensure!(
-            matches!(
-                args.get(1).map(String::as_str),
-                Some("ramp" | "reverse" | "circle" | "square")
-            ),
-            "choose a driving case"
-        );
-        Some(Wire::Node(node_socket()?.ok_or_else(|| {
-            anyhow::anyhow!("PX4 bridge socket required")
-        })?))
-    } else if args[0] == "hil-suite" {
+    let hil_case = |case: &str| {
+        matches!(
+            case,
+            "fault-left" | "fault-right" | "kill" | "bus-loss" | "tip" | "arm-delay" | "arm-drop"
+        )
+    };
+    ensure!(
+        !hil_odom && (args[0] != "hil-suite" || args.get(1).is_none_or(|c| hil_case(c))),
+        "scripted driving is offline only. HIL steering requires PX4 manual input"
+    );
+    let mut wire = if args[0] == "hil-suite" {
         Some(Wire::open()?)
     } else {
         None
@@ -195,6 +198,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut failed = 0;
     for &case in CASES {
         if args.get(1).is_some_and(|s| s != case) {
+            continue;
+        }
+        if wire.is_some() && !hil_case(case) {
+            eprintln!("{case} skipped (offline steering fixture)");
             continue;
         }
         if let Err(e) = episode(case, &mut wire, hil_odom) {
@@ -209,10 +216,15 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 fn episode(case: &str, wire: &mut Option<Wire>, hil_odom: bool) -> Result<()> {
+    let fault_probe = wire.is_some()
+        && matches!(
+            case,
+            "fault-left" | "fault-right" | "kill" | "bus-loss" | "tip"
+        );
     unsafe {
         brake(-1);
         slick(-1);
-        reset_plant(0.0)
+        reset_plant(if fault_probe { 0.01 } else { 0.0 })
     };
     let mut prev = 0.;
     let mut heading = 0.;
@@ -295,6 +307,7 @@ fn episode(case: &str, wire: &mut Option<Wire>, hil_odom: bool) -> Result<()> {
         max_reverse = max_reverse.min(speed_now);
         max_forward = max_forward.max(speed_now);
         let (speed, yaw) = match case {
+            _ if fault_probe => (0., 0.),
             "arm-delay" | "arm-drop" => (0., 0.),
             "turn-push" => (0.25 * ramp(0.25, 3.5), 1.9 * ramp(0.5, 3.5)),
             "ramp" => (0.545 * ramp(0.25, 5.), 0.),

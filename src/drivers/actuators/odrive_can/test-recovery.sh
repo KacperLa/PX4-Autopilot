@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/test.cpp" <<'CPP'
 #include "Session.hpp"
+#include "BalanceCg.hpp"
 #include "DriveLink.hpp"
 #include "DriveDiagnostics.hpp"
 #include "DiagnosticRequest.hpp"
@@ -22,14 +23,33 @@ for msg in RonDriveClear RonDriveStatus; do
     echo '};'
 done >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
+struct ron_drive_command_s {
+    uint64_t timestamp{}, session{};
+    uint8_t state{},fault{},gate{};
+    bool authorized{};
+    struct {unsigned inhibits{};} trace;
+};
 struct ODriveCAN {
+    bool disarmed=true, _boot_wait{}, _saw_disarm=true;
+    struct {bool changed{}; bool updated(){return changed;}} _parameter_update_sub;
+    struct {ron_drive_command_s cmd{}; void copy(ron_drive_command_s *p){*p=cmd;}} _command_sub;
+    uint64_t _session_id=1,_last_command=1,_first_feedback=1,_last_control_update=1,_last_output_update=1,_last_idle_command=1;
+    unsigned snapshots{};
+    bool configuration_changed(){return _config_changed;}
+    bool session_disarmed(){return disarmed;}
+    bool axes_ready(uint64_t){return _axes[0].heartbeat.healthy() && _axes[1].heartbeat.healthy();}
+    void publish_snapshot(uint64_t){snapshots++;}
+    bool balance_clear_ready(uint64_t);
+    void restart_disarmed(uint64_t);
     enum class DriverState {Disarmed, Waiting, Active, FaultLatched};
     DriverState _state{DriverState::Disarmed};
     ron::Session _session{ron::Session::Recover};
     static constexpr unsigned AxisCount=2;
     struct { int get() const {return 300;} } _param_heartbeat_timeout_ms;
     struct Axis {
+        float applied_setpoint{};
         odrive_can::Heartbeat heartbeat{};
+        odrive_can::EncoderEstimates encoder{};
         uint64_t heartbeat_timestamp{}, encoder_timestamp{};
     } _axes[2];
     ron::DriveDetail _detail[2]{};
@@ -60,6 +80,9 @@ struct ODriveCAN {
         assert(ron::diagnostic_request(f,0,1)); ++details;
         return true;
     }
+    struct Param {int v; int get() const {return v;}} _param_balance{1}, _param_control_mode{1};
+    bool configuration_valid() const {return true;}
+    bool watchdog_pair(uint64_t) const;
     void diagnostics(uint64_t,bool);
     void hb(unsigned i, uint32_t error=0){
         auto &a=_axes[i];
@@ -78,10 +101,85 @@ struct ODriveCAN {
     }
 };
 CPP
+sed -n '/^bool ODriveCAN::watchdog_pair(/,/^}/p; /^bool ODriveCAN::balance_clear_ready(/,/^}/p; /^void ODriveCAN::restart_disarmed(/,/^}/p' ODriveCAN.cpp >> "$work/test.cpp"
 sed -n '/^void ODriveCAN::diagnostics(/,/^}/p' Balance.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main(){
     using State=ODriveCAN::DriverState;
+    for(uint8_t id:{5,13}) {
+        ODriveCAN d;
+        d._state=State::FaultLatched; d._session=ron::Session::Hardware;
+        d._revoked=true; d._fault_id=id; d._clear.sent=1; d._clear.result=2;
+        d._command_sub.cmd={now_us,1,3,id,0,false,{}};
+        for(auto &link:d._link){link.requested=now_us-500;link.reply(now_us);}
+        for(auto &a:d._axes)a.encoder_timestamp=now_us;
+        d.hb(0); d.hb(1); d.tick(false); assert(d._diag.clear_ready && d._revoked);
+        d.request();
+        for(int i=0;i<23;i++){
+            auto b=d;
+            if(i==0)b._fault_id=12;
+            if(i==1)b.disarmed=false;
+            if(i==2)b._link[1].isolated=true;
+            if(i==3)b._link[0].stopping=1;
+            if(i==4)b._command_sub.cmd.timestamp=1;
+            if(i==5)b._command_sub.cmd.trace.inhibits=64;
+            if(i==6)b._command_sub.cmd.authorized=true;
+            if(i==7)b._axes[1].encoder.velocity_turns_s=0.04f;
+            if(i==8)b._axes[0].heartbeat.axis_state=8;
+            if(i==9)b.hb(0,2048);
+            if(i==10)b._clear_sub.req.echo--;
+            if(i==11)b._parameter_update_sub.changed=true;
+            if(i==12)b._clear_sub.req.left=0;
+            if(i==13)b._command_sub.cmd.session++;
+            if(i==14)b._axes[1].encoder_timestamp=1;
+            if(i==15)b._link[1].answered=1;
+            if(i==16)b._axes[0].applied_setpoint=0.01f;
+            if(i==17)b._command_sub.cmd.gate=2;
+            if(i==18)b._config_changed=true;
+            if(i==19)b._boot_wait=true;
+            if(i==20)b._command_sub.cmd.fault=id==5?13:5;
+            if(i==21)b._diag.fault=id==5?13:5;
+            if(i==22)b._fault_id=b._diag.fault=b._command_sub.cmd.fault=1;
+            b.diagnostics(now_us,false);
+            assert(b._revoked && b._state==State::FaultLatched && !b.clears && !b.snapshots);
+        }
+        d.diagnostics(now_us,false);
+        assert(!d._revoked && !d._saw_disarm && !d._fault_id && d._state==State::Disarmed);
+        assert(d._session_id==now_us && !d._last_command && !d._first_feedback && d.snapshots==1);
+        assert(!d.clears && !d.details && d._clear.sent==1 && !d._diag.clear_ready);
+        d.request(); d.tick(false); assert(d.snapshots==1 && !d.clears);
+    }
+    for (unsigned side:{0u,1u}) {
+        ODriveCAN d;
+        d._session=ron::Session::Hardware;
+        for(auto &link:d._link){link.requested=now_us-500;link.reply(now_us);}
+        for(auto &a:d._axes)a.encoder_timestamp=now_us;
+        d.hb(side,2048); d.hb(1-side);
+        assert(d.watchdog_pair(now_us));
+        d.tick(); assert(!d.clears && d._diag.clear_ready);
+        for(int i=0;i<12;i++){
+            auto bad=d;
+            if(i==0) bad._revoked=true;
+            if(i==1) bad._config_changed=true;
+            if(i==2) bad._axes[side].encoder_timestamp=1;
+            if(i==3) bad._axes[side].encoder.velocity_turns_s=-0.03f;
+            if(i==4) bad._axes[side].heartbeat.axis_state=8;
+            if(i==5) bad._link[side].isolated=true;
+            if(i==6) bad._axes[side].heartbeat.motor_flags=1;
+            if(i==7) {bad.hb(side,2049); bad.hb(side,2048);}
+            if(i==8) bad._state=State::Active;
+            if(i==9) bad._param_balance.v=0;
+            if(i==10) bad._detail[side].value[0]=2;
+            if(i==11) bad._axes[side].heartbeat_timestamp=1;
+            assert(!bad.watchdog_pair(now_us));
+            bad.request(); bad.diagnostics(now_us,false); assert(!bad.clears);
+        }
+        d.request(); d.tick(d.watchdog_pair(now_us)); assert(d.clears==1);
+        d.hb(side); d.tick(d.watchdog_pair(now_us)); assert(d._clear.result==1);
+        d.hb(1-side); d.tick(d.watchdog_pair(now_us));
+        assert(d._clear.result==2 && d._state==State::Disarmed);
+        d.hb(side,2048); d.request(); d.tick(d.watchdog_pair(now_us)); assert(d.clears==1);
+    }
     char start[]="start", recover[]="recover", confirm[]="confirm";
     char *args[]={start,recover,confirm};
     assert(ron::select_session(2,args)==ron::Session::Off);

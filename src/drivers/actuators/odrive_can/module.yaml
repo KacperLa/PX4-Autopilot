@@ -295,22 +295,6 @@ parameters:
         min: 0
         max: 5
 
-      ODRV_EXT_V:
-        description:
-          short: External speed limit in motor turns per second
-        type: float
-        default: 0
-        min: 0
-        max: 10
-
-      ODRV_EXT_Y:
-        description:
-          short: External yaw limit in radians per second
-        type: float
-        default: 0
-        min: 0
-        max: 2
-
       ODRV_OD_RADIUS:
         description:
           short: Effective rolling radius, zero disables odometry
@@ -330,3 +314,22 @@ parameters:
         default: 0.235
         min: 0
         max: 2
+
+      ODRV_OD_AID:
+        description:
+          short: Publish Ron axle velocity to EKF2 external odometry
+          long: Requires exclusive ownership of vehicle_visual_odometry and calibrated wheel geometry. Use velocity fusion only.
+        type: boolean
+        default: false
+        reboot_required: true
+
+      ODRV_HOLD_P:
+        description:
+          short: Local Hold position gain
+          long: Zero keeps balancing with zero speed demand. Positive values enable limited fore-aft correction after settling.
+        type: float
+        default: 0
+        min: 0
+        max: 1
+        decimal: 2
+        reboot_required: true

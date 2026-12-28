@@ -8,7 +8,7 @@
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_angular_velocity.h>
-#include <uORB/topics/ron_balance_setpoint.h>
+#include <uORB/topics/manual_control_setpoint.h>
 #endif
 
 // ABI shared with balance.rs, all fields are 32-bit scalars.

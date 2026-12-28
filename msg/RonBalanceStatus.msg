@@ -16,4 +16,4 @@ float32 trim
 uint8 state           # 0 disarmed, 1 waiting, 2 active, 3 fault
 uint8 fault           # see BALANCE.md
 uint8 cg_mode         # 0 disabled, 1 preview, 2 applied when active
-uint8 flags           # 1 feedback fresh, 2 CG fresh, 4 enabled, 8 qualified, 16 torque limited
+uint8 flags           # 1 feedback fresh, 2 CG fresh, 4 enabled, 8 qualified, 16 torque limited, 32 auto Hold enabled, 64 Hold, 128 axle anchored

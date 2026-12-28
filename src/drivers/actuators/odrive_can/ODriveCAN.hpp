@@ -97,7 +97,13 @@ private:
 	ron::Session _session{ron::Session::Off};
 	uint32_t _generation{};
 	bool _revoked{};
+	bool _boot_wait{};
+	bool _boot_poll{};
+	bool watchdog_pair(hrt_abstime now) const;
+	bool balance_clear_ready(hrt_abstime now);
+	void restart_disarmed(hrt_abstime now);
 	bool _config_changed{};
+	bool reload_gain(hrt_abstime now);
 	bool configuration_changed();
 	ron::DriveLink _link[AxisCount]{};
 	void service_links(hrt_abstime now);
@@ -113,7 +119,7 @@ private:
 	bool _registered{};
 	hrt_abstime _session_id{}, _first_feedback{}, _last_command{};
 	void publish_snapshot(hrt_abstime now);
-	void service_motion(hrt_abstime now);
+	void service_motion();
 	void report_feedback(hrt_abstime now);
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
 	void log_outputs(hrt_abstime now, ron_balance_trace_s &t);
@@ -184,8 +190,6 @@ private:
 		(ParamInt<px4::params::ODRV_BAL_RUN>) _param_bal_run,
 		(ParamFloat<px4::params::ODRV_CG_LEAD>) _param_cg_lead,
 		(ParamFloat<px4::params::ODRV_CG_FF>) _param_cg_ff,
-		(ParamFloat<px4::params::ODRV_EXT_V>) _param_ext_v,
-		(ParamFloat<px4::params::ODRV_EXT_Y>) _param_ext_y,
 		(ParamInt<px4::params::ODRV_CG_MODE>) _param_cg_mode,
 		(ParamFloat<px4::params::ODRV_CG_MAX>) _param_cg_max,
 		(ParamFloat<px4::params::ODRV_CG_SLEW>) _param_cg_slew,

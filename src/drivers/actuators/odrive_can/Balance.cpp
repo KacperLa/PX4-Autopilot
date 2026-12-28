@@ -7,13 +7,14 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const uint8_t left = configured_node(1);
 	const auto hb_timeout = _param_heartbeat_timeout_ms.get();
 	const bool valid_nodes = right < 63 && left < 63 && left != right;
-	const bool recovery = _session == ron::Session::Recover;
+	const bool hardware = _session == ron::Session::Hardware && safe;
+	const bool recovery = _session == ron::Session::Recover || hardware;
 	const bool query_allowed = _session == ron::Session::Query || recovery;
 	// Clear requires confirmed links. Polling a new health sample must
 	// not itself look like a failed idle confirmation after a clear.
 	const bool confirmed = _link[0].confirmed(now) && _link[1].confirmed(now);
 	const bool demand = __atomic_exchange_n(&_details_requested, false, __ATOMIC_ACQ_REL);
-	if (demand && query_allowed && !_details_until) {
+	if (demand && !hardware && query_allowed && !_details_until) {
 		_poll_index = 0;
 		_details_until = now + 1000000;
 	}
@@ -32,7 +33,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		_detail[0].trip = _detail[1].trip = false;
 		const bool seen_both = _axes[0].heartbeat_timestamp && _axes[1].heartbeat_timestamp;
 
-		if (trip || !healthy || (!ready && (_clear.sent || seen_both))) {
+		if (!hardware && (trip || !healthy || (!ready && (_clear.sent || seen_both)))) {
 			_state = DriverState::FaultLatched;
 			_fault_id = 3;
 			strncpy(_fault_reason, "drive fault or missing idle confirmation", sizeof(_fault_reason));
@@ -42,7 +43,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 
 	_clear.confirm(now, ready, healthy && !trip, _axes[0].heartbeat_timestamp, _axes[1].heartbeat_timestamp);
 
-	if (recovery && _clear.result == 2) {
+	if (!hardware && recovery && _clear.result == 2) {
 		_state = DriverState::Disarmed;
 		_fault_id = 0;
 		strncpy(_fault_reason, "none", sizeof(_fault_reason));
@@ -60,6 +61,21 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 	const bool eligible = ready && confirmed && !healthy && (!recovery || !_clear.sent);
 	ron_drive_clear_s request{};
 	bool have_request = _clear_sub.update(&request);
+	bool balance_ready = balance_clear_ready(now);
+
+	if (_revoked && ron::recoverable_stop(_fault_id) && have_request) {
+		// A balance reset is local. It cannot emit CAN ClearErrors or
+		// consume the separate one-shot watchdog recovery allowance.
+		ron::ClearGuard guard{};
+		if (balance_ready && _diag.clear_ready && _diag.fault == _fault_id && _diag.driver_state == 3
+		    && ron::fresh(now, request.timestamp, 20000)
+		    && guard.accept(request, now, _diag.timestamp, true, right, left)
+		    && !_parameter_update_sub.updated() && session_disarmed()) {
+			restart_disarmed(now);
+			balance_ready = false;
+		}
+		have_request = false;
+	}
 	bool can_clear = eligible && same_incident && _diag.clear_ready;
 	// A normal health poll may start after the operator saw a confirmed pair.
 	// Keep only the original request for at most five 4 ms cycles. Never
@@ -94,7 +110,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 		}
 	}
 
-	if (have_request && (!recovery || !_clear.sent)
+	if (have_request && !_clear.sent
 	    && _clear.accept(request, now, _diag.timestamp, can_clear, right, left)) {
 		// Ron has one dual-axis board. A second clear could erase a new incident.
 		const Frame clear{make_id(right, Command::ClearErrors), 0, {}};
@@ -131,7 +147,7 @@ void ODriveCAN::diagnostics(hrt_abstime now, bool safe)
 
 	// Poll and report periods are harmonics. Do not sample a pending
 	// transaction forever when the first confirmed pair arrives between reports.
-	const bool clear_ready = eligible && _clear.result != 1 && (!recovery || !_clear.sent);
+	const bool clear_ready = balance_ready || (eligible && _clear.result != 1 && (!recovery || !_clear.sent));
 	if (!(clear_ready && !_diag.clear_ready) && now - _diag.timestamp < 200000 && _diag.fault == _fault_id && _diag.clear_result == _clear.result) {
 		return;
 	}

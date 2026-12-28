@@ -1,4 +1,6 @@
 #include "BalanceTuning.hpp"
+#include "RonHold.hpp"
+#include <uORB/topics/ron_odometry.h>
 #include "Stage.hpp"
 #include <uORB/topics/ron_sim_reply.h>
 #include "ControlStages.hpp"
@@ -16,7 +18,7 @@ class RonController final : public ModuleBase, public ModuleParams, public px4::
 {
 public:
 	static Descriptor desc;
-	RonController() : ModuleParams(nullptr), ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::hp_default) {}
+	RonController() : ModuleParams(nullptr), ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::rate_ctrl) {}
 	static int spawn(int argc, char **)
 	{
 		if (argc != 1) { return PX4_ERROR; }
@@ -85,10 +87,20 @@ private:
 	uORB::Subscription _status_sub{ORB_ID(vehicle_status)};
 	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};
 	uORB::Subscription _rate_sub{ORB_ID(vehicle_angular_velocity)};
-	uORB::Subscription _request_sub{ORB_ID(ron_balance_setpoint)};
+	uORB::Subscription _manual_sub{ORB_ID(manual_control_setpoint)};
+	ron::ManualSteering _steering{};
+	ron::Hold _hold{};
+	uORB::Subscription _odom_sub{ORB_ID(ron_odometry)};
+	void steer(BalanceInput &in, uint64_t now, uint64_t since)
+	{
+		manual_control_setpoint_s selected{};
+		_manual_sub.copy(&selected);
+		_steering.apply(in, selected, now, since);
+	}
 	hrt_abstime _balance_tick{0};
 	hrt_abstime _peak_interval{0};
 	hrt_abstime _active_since{0};
+	hrt_abstime _sim_started{};
 	hrt_abstime _last_report{0};
 	DriverState _reported_state{DriverState::Disarmed};
 	ron::Dwell _dwell{};
@@ -101,13 +113,13 @@ private:
 	uORB::Publication<ron_balance_status_s> _balance_pub{ORB_ID(ron_balance_status)};
 	ron::BalanceTuning _tuning{this};
 	DEFINE_PARAMETERS(
+		(ParamFloat<px4::params::ODRV_HOLD_P>) _param_hold_p,
+		(ParamInt<px4::params::NAV_RCL_ACT>) _param_loss_action,
 		(ParamFloat<px4::params::ODRV_OD_RADIUS>) _param_radius,
 		(ParamFloat<px4::params::ODRV_OD_TRACK>) _param_track,
 		(ParamInt<px4::params::ODRV_BAL_SHDW>) _param_bal_shdw,
 		(ParamFloat<px4::params::ODRV_CG_LEAD>) _param_cg_lead,
 		(ParamFloat<px4::params::ODRV_CG_FF>) _param_cg_ff,
-		(ParamFloat<px4::params::ODRV_EXT_V>) _param_ext_v,
-		(ParamFloat<px4::params::ODRV_EXT_Y>) _param_ext_y,
 		(ParamInt<px4::params::ODRV_CG_MODE>) _param_cg_mode,
 		(ParamFloat<px4::params::ODRV_CG_MAX>) _param_cg_max,
 		(ParamFloat<px4::params::ODRV_CG_SLEW>) _param_cg_slew,
@@ -146,6 +158,7 @@ void RonController::Run()
 	const auto generation = ron_sim_generation();
 
 	if (_generation != generation) {
+		_steering = {};
 		_pending = false;
 		_generation = generation;
 		_w = {};
@@ -185,6 +198,8 @@ void RonController::Run()
 	// Velocity bench commands belong to ActuatorTest and never enter torque control.
 	if (w.command_mode == uint8_t(odrive_can::ControlMode::Velocity)) { return; }
 	if (w.session != _w.session) {
+		_hold = {};
+		_steering = {};
 		updateParams();
 		_dwell = {};
 		_cg = {};
@@ -211,13 +226,11 @@ void RonController::balance()
 	vehicle_status_s status{};
 	vehicle_attitude_s attitude{};
 	vehicle_angular_velocity_s rates{};
-	ron_balance_setpoint_s request{};
 	ron_balance_cg_s sample{};
 	_armed_sub.copy(&armed);
 	_status_sub.copy(&status);
 	_attitude_sub.copy(&attitude);
 	_rate_sub.copy(&rates);
-	_request_sub.copy(&request);
 	const bool received = _cg_sub.update(&sample);
 	const hrt_abstime now = hrt_absolute_time();
 	const hrt_abstime elapsed = now - _balance_tick;
@@ -229,7 +242,8 @@ void RonController::balance()
 	_balance_tick = now;
 	_command.timestamp = now;
 	const auto gate = ron::gate(now, armed, status, _saw_disarm, _state == DriverState::Disarmed,
-				    _state == DriverState::FaultLatched);
+				    _state == DriverState::FaultLatched,
+				    _state == DriverState::Active && _w.mode == uint8_t(ron::Session::Hardware));
 	const bool disarmed = gate == ron::Gate::Disarmed;
 
 	if (disarmed) {
@@ -241,10 +255,8 @@ void RonController::balance()
 	const auto authority = ron::authority(_param_balance.get(), _param_bal_shdw.get());
 	const bool shadow = disarmed && authority == ron::Authority::Shadow;
 	BalanceInput in = _tuning.input();
-	const bool cg_valid = _cg.limits(_param_cg_lead.get(), _param_cg_ff.get(),
-					_param_ext_v.get(), _param_ext_y.get())
+	const bool cg_valid = _cg.limits(_param_cg_lead.get(), _param_cg_ff.get())
 			      && _param_cg_ff.get() <= in.limit * 0.25f
-			      && _param_ext_v.get() <= in.speed_limit * 0.5f
 			      && ron::Compensation::configured(mode, _param_cg_max.get(), _param_cg_slew.get(),
 			      _param_cg_tmo.get());
 
@@ -271,24 +283,25 @@ void RonController::balance()
 	obs.right = _w.turns_s[0];
 	obs.left = _w.turns_s[1];
 
-	if (active && request.timestamp > _active_since && ron::fresh(now, request.timestamp, 100000)) {
-		obs.speed_sp = request.speed_turns_s;
-		obs.yaw_sp = request.yaw_rate;
-	}
-
-	// Local requests retain priority, including an explicit zero request.
 	if (_cg.current && (shadow || (active && mode == 2))) {
 		in.reaction = _cg.reaction;
-
-		if (shadow || !(request.timestamp > _active_since && ron::fresh(now, request.timestamp, 100000))) {
-			obs.speed_sp = _cg.speed;
-			obs.yaw_sp = _cg.yaw;
-		}
 	}
 
 	obs.cg = shadow ? _cg.target : _cg.applied;
 	const BalanceOutput previous = shadow ? _shadow : BalanceOutput{_w.applied_nm[0], _w.applied_nm[1]};
 	in = ron::assemble(in, obs, previous, elapsed, active || shadow);
+	if (active && gate == ron::Gate::Run && status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER) {
+		_steering = {};
+		ron_odometry_s o{};
+		_odom_sub.copy(&o);
+		if (o.segment_start < _w.session) { o.valid = false; }
+		in.speed_sp = _hold.speed(now, o, _param_radius.get(), _param_hold_p.get(), in.speed_limit);
+	} else {
+		_hold = {};
+		// A mode transition invalidates every earlier joystick sample.
+		const auto since = _active_since > status.nav_state_timestamp ? _active_since : status.nav_state_timestamp;
+		steer(in, now, active ? since : shadow ? _w.session : 0);
+	}
 
 	const bool enabled = authority == ron::Authority::Balance;
 	const int sat_ms = _tuning.saturation_ms();
@@ -313,6 +326,8 @@ void RonController::balance()
 void RonController::simulate(const ron_control_sample_s &sample)
 {
 	if (sample.sequence == 0) {
+		_steering = {};
+		_sim_started = sample.timestamp;
 		_shadow = {};
 		_guard = {};
 	}
@@ -325,6 +340,7 @@ void RonController::simulate(const ron_control_sample_s &sample)
 	_cycle.run_ms = _tuning.runaway_ms();
 	_cycle.protections = _tuning.protections();
 	_cycle.in = ron::assemble(_tuning.input(), sample, _shadow, _cycle.elapsed, _cycle.active);
+	steer(_cycle.in, hrt_absolute_time(), _cycle.active ? _sim_started : 0);
 
 	if (!_cycle.protections) { reply({}, 3, 0, {}); return; }
 	submit();
@@ -391,10 +407,16 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 	_status_sub.copy(&status);
 	const auto check = hrt_absolute_time();
 	const auto gate = ron::gate(check, armed, status, _saw_disarm, _state == DriverState::Disarmed,
-				    _state == DriverState::FaultLatched);
+				    _state == DriverState::FaultLatched,
+				    _state == DriverState::Active && _w.mode == uint8_t(ron::Session::Hardware));
 	const bool disarmed = gate == ron::Gate::Disarmed;
+	// A stopped balance session may only report its existing startup
+	// checks. Never authorize an output or reuse its dwell for arming.
+	const bool checking = disarmed && _state == DriverState::FaultLatched && ron::recoverable_stop(_fault_id)
+			      && (_fault_id != ron::PreflightDisarm || ron::preflight_disarm(armed, status))
+			      && _w.mode == uint8_t(ron::Session::Hardware);
 	if (gate != original_gate || (shadow && !ron::disarmed(check, armed, status))
-	    || (disarmed && _state != DriverState::Disarmed)
+	    || (disarmed && _state != DriverState::Disarmed && !checking)
 	    || !ron::fresh(check, now, 3999)) {
 		fail_cycle();
 		return;
@@ -405,7 +427,10 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 		const bool clear = !armed.kill && !armed.termination && !armed.lockdown && !armed.in_esc_calibration_mode
 				   && !status.failsafe && status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL
 				   && attitude.quat_reset_counter == _reset_counter;
-		_dwell.update(now, clear && configured && feedback && upright && both_idle, _param_dwell.get());
+		const bool still = !checking || (fabsf(in.right) < 0.03f && fabsf(in.left) < 0.03f
+				   && elapsed <= 12000 && fabsf(in.rate) < 0.15f && fabsf(in.roll_rate) < 0.15f
+				   && fabsf(in.yaw_rate) < 0.15f);
+		_dwell.update(now, clear && configured && feedback && upright && both_idle && still, _param_dwell.get());
 		_reset_counter = attitude.quat_reset_counter;
 
 	} else if (gate == ron::Gate::Wait || _state == DriverState::FaultLatched) {
@@ -445,7 +470,7 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 	}
 
 	if (_state == DriverState::FaultLatched) {
-		_dwell = {};
+		if (!checking) { _dwell = {}; }
 		_cg.reset();
 	}
 
@@ -473,7 +498,15 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 		report.cg_mode = mode;
 		const bool limited = active && (fabsf(out.right) >= in.limit || fabsf(out.left) >= in.limit);
 		report.flags = (feedback && valid_q ? 1 : 0) | (_cg.current ? 2 : 0) | (enabled ? 4 : 0)
-			       | (_dwell.ready ? 8 : 0) | (limited ? 16 : 0);
+			       | (_dwell.ready && !checking ? 8 : 0) | (limited ? 16 : 0);
+		if (active && _command.authorized && _w.mode == uint8_t(ron::Session::Hardware)) {
+			// Commander action 7 selects Hold on manual loss without a failsafe.
+			if (_param_loss_action.get() == 7) { report.flags |= 32u; }
+			if (status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER) {
+				report.flags |= 64u;
+				if (_hold.anchored()) { report.flags |= 128u; }
+			}
+		}
 		_cg.remember(now);
 		_balance_pub.publish(report);
 	}
@@ -514,7 +547,7 @@ void RonController::finish_cycle(const ControlCycle &cycle, BalanceOutput out, b
 	t.inhibits = (!enabled ? 1u : 0u) | (!settings ? 2u : 0u) | (!feedback ? 4u : 0u)
 		     | (!valid_q ? 8u : 0u) | (!upright ? 16u : 0u) | (_state == DriverState::Disarmed && !both_idle ? 32u : 0u)
 		     | (!_dwell.ready ? 64u : 0u) | (gate == ron::Gate::Fault ? 128u : 0u)
-		     | (status.nav_state != vehicle_status_s::NAVIGATION_STATE_MANUAL ? 256u : 0u)
+		     | (status.nav_state != vehicle_status_s::NAVIGATION_STATE_MANUAL && gate != ron::Gate::Run ? 256u : 0u)
 		     | (armed.kill || armed.termination || armed.lockdown || armed.in_esc_calibration_mode || status.failsafe ? 512u : 0u);
 
 	if (armed.kill) { t.inhibits |= 1024u; }

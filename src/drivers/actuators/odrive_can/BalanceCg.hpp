@@ -22,19 +22,16 @@ struct Compensation {
 	float target{0.f};
 	float applied{0.f};
 	bool current{false};
-	float velocity{}, reaction{}, payload{}, confidence{}, speed{}, yaw{};
-	float lead{}, ff_cap{}, speed_cap{}, yaw_cap{};
+	float velocity{}, reaction{}, payload{}, confidence{};
+	float lead{}, ff_cap{};
 
-	bool limits(float horizon, float ff, float v, float w)
+	bool limits(float horizon, float ff)
 	{
-		if (!finite_float(horizon) || !finite_float(ff) || !finite_float(v) || !finite_float(w)
-		    || horizon < 0.f || horizon > 0.1f || ff < 0.f || ff > 5.f
-		    || v < 0.f || v > 10.f || w < 0.f || w > 2.f) { return false; }
+		if (!finite_float(horizon) || !finite_float(ff)
+		    || horizon < 0.f || horizon > 0.1f || ff < 0.f || ff > 5.f) { return false; }
 
 		lead = horizon;
 		ff_cap = ff;
-		speed_cap = v;
-		yaw_cap = w;
 		return true;
 	}
 
@@ -49,7 +46,7 @@ struct Compensation {
 		target = 0.f;
 		applied = 0.f;
 		current = false;
-		velocity = reaction = payload = confidence = speed = yaw = 0.f;
+		velocity = reaction = payload = confidence = 0.f;
 	}
 
 	static bool configured(int mode, float limit, float slew, int timeout_ms)
@@ -85,8 +82,6 @@ struct Compensation {
 			    && finite_float(s.reaction) && fabsf(s.reaction) <= ff_cap
 			    && finite_float(s.payload_kg) && s.payload_kg >= 0.f && s.payload_kg <= 100.f
 			    && finite_float(s.confidence) && s.confidence >= 0.8f && s.confidence <= 1.f
-			    && finite_float(s.speed) && fabsf(s.speed) <= speed_cap
-			    && finite_float(s.yaw) && fabsf(s.yaw) <= yaw_cap
 			    && fabsf(s.forward) <= 0.5f && s.height >= 0.05f && s.height <= 3.f) {
 				// Moving mass forward requires the body to lean backward.
 				target = fmaxf(-limit, fminf(limit, -atan2f(s.forward + lead * s.cg_velocity, s.height)));
@@ -94,8 +89,6 @@ struct Compensation {
 				reaction = s.reaction;
 				payload = s.payload_kg;
 				confidence = s.confidence;
-				speed = s.speed;
-				yaw = s.yaw;
 				accepted = s.echo;
 
 			} else {
@@ -107,7 +100,7 @@ struct Compensation {
 
 		if (!current) {
 			target = 0.f;
-			velocity = reaction = payload = confidence = speed = yaw = 0.f;
+			velocity = reaction = payload = confidence = 0.f;
 		}
 
 		const float step = slew * static_cast<float>(dt_us > 12000 ? 12000 : dt_us) * 1.e-6f;

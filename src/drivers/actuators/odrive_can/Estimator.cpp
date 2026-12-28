@@ -1,5 +1,8 @@
 #include "Stage.hpp"
 #include "Odometry.hpp"
+#include "WheelAid.hpp"
+#include "Session.hpp"
+#include <uORB/topics/vehicle_odometry.h>
 #include "BalanceCg.hpp"
 #include <matrix/matrix/math.hpp>
 #include <px4_platform_common/module_params.h>
@@ -36,8 +39,11 @@ private:
 	uORB::Subscription _attitude_sub{ORB_ID(vehicle_attitude)};
 	uORB::Publication<ron_odometry_s> _odom_pub{ORB_ID(ron_odometry)};
 	ron::Odometry _odom{};
+	ron::WheelAid _aid{};
+	uORB::Publication<vehicle_odometry_s> _velocity_pub{ORB_ID(vehicle_visual_odometry)};
 	uint64_t _session{};
 	DEFINE_PARAMETERS(
+		(ParamBool<px4::params::ODRV_OD_AID>) _param_aid,
 		(ParamFloat<px4::params::ODRV_OD_RADIUS>) _param_radius,
 		(ParamFloat<px4::params::ODRV_OD_TRACK>) _param_track
 	)
@@ -62,6 +68,7 @@ void RonEstimator::Run()
 		updateParams();
 		_session = w.session;
 		_odom = {};
+		_aid.segment = 0;
 	}
 	vehicle_attitude_s attitude{};
 	_attitude_sub.copy(&attitude);
@@ -81,5 +88,11 @@ void RonEstimator::Run()
 
 	if (_odom.update(now, sample, message)) {
 		_odom_pub.publish(message);
+		if (_param_aid.get() && w.mode == uint8_t(ron::Session::Hardware) && !w.fault && w.configured) {
+			vehicle_odometry_s velocity{};
+			if (_aid.sample(now, message, euler.theta(), euler.phi(), velocity)) {
+				_velocity_pub.publish(velocity);
+			}
+		}
 	}
 }

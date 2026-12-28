@@ -55,7 +55,7 @@
 	assert(std::isnan(v.update(235000, 235000, NAN)));
 }
 // Exercise the actual hardware session consumer with a fake CAN sink.
-for (int test = 0; test < 16; ++test) {
+for (int test = 0; test < 27; ++test) {
 	ODriveCAN d;
 	clock_us = 1000000;
 	d._session = ron::Session::Hardware;
@@ -87,6 +87,25 @@ for (int test = 0; test < 16; ++test) {
 	cmd.right = .2f;
 	cmd.left = -.2f;
 	d._command_sub.updated = true;
+	if (test >= 17 && test <= 22) {
+		a.armed = false;
+		s.arming_state = vehicle_status_s::ARMING_STATE_DISARMED;
+		s.latest_disarming_reason = vehicle_status_s::ARM_DISARM_REASON_PREFLIGHT_INACTION;
+		d._last_control_update = d._last_command;
+		d._command_sub.updated = false;
+		if (test == 18) { a.kill = true; }
+		if (test == 19) { s.latest_disarming_reason = 0; }
+		if (test == 20) { s.timestamp -= 20001; }
+		if (test == 21) { s.failsafe = true; }
+		if (test == 22) { s.nav_state = 99; }
+	}
+	if (test >= 23) {
+		s.nav_state = vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER;
+		s.nav_state_timestamp = clock_us - 500;
+		if (test == 24) { s.failsafe = true; }
+		if (test == 25) { a.kill = true; }
+		if (test == 26) { s.nav_state_timestamp = clock_us - 100; }
+	}
 	switch (test) {
 	case 1: cmd.session--; d._last_command = clock_us - 8001; break;
 	case 2: cmd.timestamp = d._last_command; break;
@@ -103,11 +122,18 @@ for (int test = 0; test < 16; ++test) {
 	case 13: d._detail[1].trip = true; break;
 	case 14: d._command_sub.updated = false; d._last_command = clock_us - 8001; break;
 	case 15: d._axes[0].encoder_timestamp -= 30001; break;
+	case 16: // Controller published after the CAN tick started, before validation.
+		cmd.timestamp = clock_us + 100;
+		clock_us += 200;
+		break;
 	}
-	d.service_motion(clock_us);
+	d.service_motion();
+	if (test >= 17 && test <= 22) { assert(d._fault_id == (test == 17 ? 13 : 1)); }
 	assert(d.diagnostic_calls == 1);
 	assert(d._feedback_pub.sample.session == d._session_id);
-	if (!test) {
+	if (test == 26) {
+		assert(d.tx.empty() && !d._revoked && d._last_command == clock_us - 4200);
+	} else if (!test || test == 16 || test == 23) {
 		assert(!d._revoked && d.tx.size() == 2);
 		assert(get_le<float>(d.tx[0].data) == .2f && get_le<float>(d.tx[1].data) == -.2f);
 	} else {

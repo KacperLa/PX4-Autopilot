@@ -37,6 +37,10 @@
 
 #include <px4_platform_common/module_params.h>
 #include <uORB/Publication.hpp>
+#if defined(CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN)
+#include <uORB/Subscription.hpp>
+#include <uORB/topics/ron_balance_status.h>
+#endif
 #include <uORB/topics/health_report.h>
 #include <uORB/topics/failsafe_flags.h>
 
@@ -126,6 +130,9 @@ protected:
 	void updateParams() override;
 private:
 	failsafe_flags_s _failsafe_flags{};
+#if defined(CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN)
+	uORB::Subscription _ron_balance{ORB_ID(ron_balance_status)};
+#endif
 
 	Context _context;
 	Report _reporter{_failsafe_flags};

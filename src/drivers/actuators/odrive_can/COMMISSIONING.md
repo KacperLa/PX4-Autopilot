@@ -29,8 +29,9 @@ acknowledgements. An extended arm can leave the body unbalanced after expiry.
    the configured ODrive watchdog. Reserve the CAN bus for this controller.
 2. With PX4 disarmed, set ODRV_BAL_EN=0 and ODRV_BAL_SHDW=1. Set the validated
    wheel signs, speed envelope, torque cap, slew and model gains. Both
-   enabled simultaneously inhibits control. The driver continues to request
-   zero and IDLE. The shadow result cannot enter the drive command path.
+   enabled simultaneously inhibits control. Start with both axes healthy and idle.
+   Shadow polls both axes for motor errors to refresh their watchdogs.
+   It sends no motor commands. Verify both reply counters advance.
 3. With fresh IMU, gyro and wheel data run
    `target/debug/ron-link "$LINK" trace`. Expect phase shadow, valid=1,
    and both sent fields zero. Verify that a forward tilt requests forward
@@ -84,8 +85,9 @@ is present and the recording has no dropouts. At 250 Hz allow roughly
 The Jetson snapshot is downsampled, requires the client to be running and
 can miss a short fault. Trace and drive reports share a second TUNNEL
 packet slot after normal balance status. Timestamps are PX4 boot time.
-Restart the client after reboot. work_us spans CAN reception through trace
-preparation. It excludes publication and subsequent housekeeping. late_ticks
+Restart the client after reboot. work_us measures elapsed time from the
+controller's initial wakeup sample through trace preparation, including
+mixer turnaround. It excludes the driver's CAN reception and transmission. late_ticks
 counts intervals above 5 ms. Above 12 ms the active control gate trips.
 The sent fields reflect driver command bookkeeping, not measured torque or
 confirmation of CAN delivery. Phases are boot, disarmed, shadow, ready,
@@ -107,28 +109,26 @@ restraint and check for false trips. Removing torque can cause a fall.
 
 ## Extended input
 
-RCG1 remains supported. For RCG2 send one live line per estimate to the
+RCG1 remains supported. For RCG3 send one live line per estimate to the
 preview or apply client, in the following order.
 
-    motion offset_m height_m velocity_m_s reaction_Nm payload_kg confidence speed_turns_s yaw_rad_s
+    motion offset_m height_m velocity_m_s reaction_Nm payload_kg confidence
 
-Wire payload is little-endian <4sQ8f> with RCG2 and a fresh PX4 status echo.
+Wire payload is little-endian <4sQ6f> with RCG3 and a fresh PX4 status echo.
 Use confidence 0.8–1.0. Invalid inputs do not renew freshness. RCG1 retains
 the original trusted static estimate convention with no dynamic terms.
 Offset and velocity are forward-positive in the same equivalent CG frame.
 Compute the payload contribution upstream. The mass field is telemetry
 only. Reaction is the signed common correction per motor before mixing.
 
-All four optional authorities default to zero. ODRV_CG_LEAD caps prediction
+Both CG prediction and reaction default to zero. ODRV_CG_LEAD caps prediction
 time at 0.1 s. ODRV_CG_FF limits reaction to at most 25% of the torque cap
-and 5 Nm. ODRV_EXT_V limits speed to at most half the wheel trip and 10
-motor turns/s. ODRV_EXT_Y limits yaw to 2 rad/s. Out-of-range requests are
+and 5 Nm. Steering comes exclusively from selected PX4 manual input. Invalid CG requests are
 rejected as a whole. Use fresh, low-latency inputs. The link does not know
 the age of buffered upstream joint measurements. During preview shadow
 shows the target directly. During apply the CG angle slews. On expiry the
-extra speed, yaw and reaction requests drop to zero and CG angle slews
+reaction drops to zero and CG angle slews
 toward neutral. Total motor commands remain torque and slew limited.
-The local on-board motion reference takes precedence over external motion.
 
 ## Regression
 

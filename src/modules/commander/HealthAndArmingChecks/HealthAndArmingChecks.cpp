@@ -32,6 +32,9 @@
  ****************************************************************************/
 
 #include "HealthAndArmingChecks.hpp"
+#if defined(CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN)
+#include "RonBalanceHold.hpp"
+#endif
 
 HealthAndArmingChecks::HealthAndArmingChecks(ModuleParams *parent, vehicle_status_s &status)
 	: ModuleParams(parent),
@@ -58,7 +61,20 @@ bool HealthAndArmingChecks::update(bool force_reporting, bool is_arming_request)
 	// treat VTOLs in transition mode as fixed-wing - this is not in line with what's published as vehicle_status_s::vehicle_type
 	const uint8_t vehicle_type = _context.status().in_transition_mode ? vehicle_status_s::VEHICLE_TYPE_FIXED_WING :
 				     _context.status().vehicle_type;
-	_reporter.prepare(vehicle_type);
+#if defined(CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN)
+	ron_balance_status_s balance{};
+	_ron_balance.copy(&balance);
+	const auto sampled = hrt_absolute_time();
+#endif
+	const auto prepare_modes = [&]() {
+		_reporter.prepare(vehicle_type);
+#if defined(CONFIG_DRIVERS_ACTUATORS_ODRIVE_CAN)
+		if (!is_arming_request) {
+			ron_balance_requirements(sampled, _context.status(), balance, _failsafe_flags);
+		}
+#endif
+	};
+	prepare_modes();
 
 	_context.setIsArmingRequest(is_arming_request);
 
@@ -82,7 +98,7 @@ bool HealthAndArmingChecks::update(bool force_reporting, bool is_arming_request)
 		_reporter._mavlink_log_pub = &_mavlink_log_pub;
 		_reporter.reset();
 
-		_reporter.prepare(vehicle_type);
+		prepare_modes();
 
 		for (unsigned i = 0; i < sizeof(_checks) / sizeof(_checks[0]); ++i) {
 			if (!_checks[i]) {

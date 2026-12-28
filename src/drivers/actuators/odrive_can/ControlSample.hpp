@@ -2,8 +2,42 @@
 #include "Balance.hpp"
 
 #include "BalanceCg.hpp"
+#include "BalanceGate.hpp"
 namespace ron
 {
+// Only PX4's selected input may steer. Require a fresh centered sample
+// on entry, after a source change, and after an interruption.
+struct ManualSteering {
+	uint64_t last{};
+	uint32_t system{};
+	uint8_t component{}, source{};
+
+	template<typename Manual>
+	void apply(BalanceInput &in, const Manual &m, uint64_t now, uint64_t since)
+	{
+		in.speed_sp = in.yaw_sp = 0.f;
+		if (!since || !m.valid || !m.data_source || m.timestamp_sample <= since
+		    || !fresh(now, m.timestamp_sample, 100000) || !finite_float(m.pitch) || !finite_float(m.yaw)
+		    || fabsf(m.pitch) > 1.f || fabsf(m.yaw) > 1.f) {
+			last = 0;
+			return;
+		}
+
+		if (!last || last <= since || m.timestamp_sample < last || m.timestamp_sample - last > 100000
+		    || source != m.data_source || system != m.source_system_id || component != m.source_component_id) {
+			last = 0;
+			if (fabsf(m.pitch) > 0.02f || fabsf(m.yaw) > 0.02f) { return; }
+			source = m.data_source;
+			system = m.source_system_id;
+			component = m.source_component_id;
+		}
+
+		last = m.timestamp_sample;
+		if (fabsf(m.pitch) > 0.02f) { in.speed_sp = m.pitch * fminf(10.f, in.speed_limit * 0.5f); }
+		if (fabsf(m.yaw) > 0.02f) { in.yaw_sp = m.yaw * 2.f; }
+	}
+};
+
 // Named copies tolerate uORB field reordering.
 template<typename To, typename From>
 void copy_limits(To &to, const From &from)
@@ -30,8 +64,8 @@ inline BalanceInput assemble(BalanceInput in, const Sample &sample, BalanceOutpu
 	in.right = sample.right;
 	in.left = sample.left;
 	in.cg = sample.cg;
-	in.speed_sp = sample.speed_sp;
-	in.yaw_sp = sample.yaw_sp;
+	in.speed_sp = 0.f;
+	in.yaw_sp = 0.f;
 	in.prev_right = previous.right;
 	in.prev_left = previous.left;
 	in.dt = static_cast<float>(elapsed) * 1e-6f;

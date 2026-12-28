@@ -37,10 +37,10 @@ public:
 			if (!sample.generation || sample.generation != _generation || sample.sequence != _sequence
 			    || memcmp(input, "RHI1", 4) != 0) {
 				_trip = 1;
-			} else if (input[12]) {
+			} else if (input[10] || input[11] || input[12]) {
 				_trip = 2;
 			} else {
-				float fields[10];
+				float fields[8];
 				memcpy(fields, input + 2, sizeof(fields));
 				sample.lean = fields[0];
 				sample.rate = fields[1];
@@ -50,8 +50,6 @@ public:
 				sample.right = fields[5];
 				sample.left = fields[6];
 				sample.cg = fields[7];
-				sample.speed_sp = fields[8];
-				sample.yaw_sp = fields[9];
 				_trip = exchange(sample, result) ? result.trip : 3;
 			}
 		}

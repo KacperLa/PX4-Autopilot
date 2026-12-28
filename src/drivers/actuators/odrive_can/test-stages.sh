@@ -39,6 +39,7 @@ cat > "$work/test.cpp" <<'CPP'
 #include "VirtualDrive.hpp"
 #include "HilPipeline.hpp"
 #include <cassert>
+#include "HoldCases.inc"
 #include <initializer_list>
 static bool online=true;
 static uint32_t generation=1;
@@ -62,6 +63,7 @@ static bool exchange_sample(const ron_control_sample_s &sample) {
 	return true;
 }
 int main() {
+	hold_cases();
 	BalanceInput s{};
 	s.tilt=.35f; s.rate_limit=5; s.kp=12; s.kd=2; s.kv=.4f; s.ky=.4f;
 	s.limit=2; s.slew=100; s.speed_limit=5; s.right_sign=1; s.left_sign=-1;
@@ -95,6 +97,8 @@ int main() {
 		uint32_t data[24]{};
 		auto *p=reinterpret_cast<uint8_t *>(data);
 		data[1]=seq;
+        if (fault == -2) { data[10]=1; }
+        if (fault == -3) { data[11]=1; }
 		float lean=.01f;
 		memcpy(p+8,&lean,4);
 		for (int i=0;i<2;i++) {
@@ -130,6 +134,8 @@ int main() {
 	tuning.kp=0;
 	assert(run(0,-1));
 	tuning.kp=9;
+        assert(run(0,-2));
+        assert(run(0,-3));
 	assert(!run(0,-1) && !run(1,-1));
 	tuning.kp=14;
 	tuning.right_sign=-1; tuning.left_sign=1;

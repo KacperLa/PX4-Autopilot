@@ -24,6 +24,7 @@ struct DriveDetail {
 	uint8_t last_flags{};
 	bool incident{};
 	bool trip{};
+	bool other_fault{};
 
 	void heartbeat(uint64_t now, const odrive_can::Heartbeat &h)
 	{
@@ -35,6 +36,7 @@ struct DriveDetail {
 		}
 
 		trip = true;
+		other_fault |= flags != 0 || h.axis_error != 0x800u;
 
 		if (!incident || last_axis != h.axis_error || last_flags != flags) {
 			++count;

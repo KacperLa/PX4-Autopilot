@@ -71,7 +71,11 @@ struct ODriveCAN {
 	TestTopic<vehicle_status_s> _status_sub;
 	uint64_t _session_id{}, _first_feedback{}, _last_command{}, _peak_interval{}, _balance_tick{};
 	bool _saw_disarm{};
-	void service_motion(uint64_t);
+	void restart_disarmed(uint64_t){assert(false);}
+	bool reload_gain(uint64_t){return false;}
+	void service_motion();
+	struct { uint64_t sent{}; int result{}; } _clear;
+	bool watchdog_pair(uint64_t) const {return false;}
 	void publish_snapshot(uint64_t);
 	void log_outputs(uint64_t, ron_balance_trace_s &) {}
 	unsigned diagnostic_calls{};
@@ -151,6 +155,41 @@ int main() {
 #ifdef TEST_DRIVE_BOUNDARY
 #include "DriveBoundaryCases.inc"
 #endif
+	// Sustain both idle watchdogs for two seconds. Never feed either from
+	// incomplete feedback or after loss of idle, reply or session authority.
+	for (unsigned scenario = 0; scenario < 6; ++scenario) {
+		ODriveCAN d;
+		d._session = ron::Session::Shadow;
+		clock_us = 1000000;
+		uint64_t last[2]{clock_us, clock_us};
+		for (unsigned tick = 0; tick < 600; ++tick) {
+			clock_us += 4000;
+			for (unsigned i : {0u, 1u}) {
+				auto &a = d._axes[i];
+				a.heartbeat.axis_state = 1;
+				a.heartbeat_timestamp = a.encoder_timestamp = clock_us;
+				if (tick < 500 || scenario != 5 || i == 0) { d._link[i].reply(clock_us); }
+			}
+			if (tick >= 500) {
+				if (scenario == 0) { d._axes[1].heartbeat.axis_state = 8; }
+				if (scenario == 1) { d._axes[1].encoder_timestamp = 0; }
+				if (scenario == 2) { d._axes[0].heartbeat.axis_error = 2048; }
+				if (scenario == 3) { d._revoked = true; }
+				if (scenario == 4) { d._detail[0].trip = true; }
+			}
+			d.service_links(clock_us);
+			for (const auto &f : d.tx) {
+				assert(f.remote_request && command(f.id) == Command::GetMotorError && f.length == 8);
+				assert(node_id(f.id) < 2 && (tick < 500 || (scenario == 5 && tick < 560)));
+				last[node_id(f.id)] = clock_us;
+			}
+			d.tx.clear();
+			if (tick < 500) {
+				for (auto t : last) { assert(clock_us - t <= 100000); }
+			}
+		}
+		if (scenario == 5) { assert(d._link[1].isolated); }
+	}
 	// Use the real service_links, enter_fault and stop_once paths with simulated
 	// per-axis response timestamps. Keep ticking after loss of motion authority.
 	for(unsigned bad:{0u,1u}) for(unsigned scenario=0;scenario<9;++scenario) {

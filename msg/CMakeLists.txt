@@ -269,7 +269,6 @@ set(msg_files
 	RonDriveStatus.msg
 	RonOdometry.msg
 	RonDriveClear.msg
-	RonBalanceSetpoint.msg
 	WheelEncoders.msg
 	YawEstimatorStatus.msg
 	versioned/ActuatorMotors.msg

@@ -7,5 +7,3 @@ float32 cg_velocity # forward m/s
 float32 reaction # signed common motor torque feedforward per wheel Nm
 float32 payload_kg
 float32 confidence
-float32 speed # mean motor turns/s
-float32 yaw # rad/s

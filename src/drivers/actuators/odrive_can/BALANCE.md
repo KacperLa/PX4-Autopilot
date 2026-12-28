@@ -8,7 +8,7 @@ This code has no hardware qualification. Never rely on the robot staying upright
 after loss of torque. Use a mechanical restraint and independent power cutoff.
 
 See [Commissioning](COMMISSIONING.md) for shadow mode, real-time tracing,
-profiles, fault capture, extra guards and RCG2.
+profiles, fault capture, extra guards and RCG3.
 
 ## Build and offline checks
 
@@ -53,15 +53,15 @@ state feedback with no position integral. Wheel drift remains possible.
   torque and slew constraints. Remaining differential authority produces
   right = common − turn and left = common + turn. The same direction signs
   convert to motor coordinates. Commands are motor Nm.
-* An optional local ron_balance_setpoint carries speed_turns_s and yaw_rate.
-  A missing, pre-arm or older than 100 ms request yields zero references.
-  RCG2 supplies a separately bounded external reference when enabled. Maintain
-  zero references during entry. No request is needed for stationary balance.
-  A fresh local reference overrides external speed and yaw, including explicit zeros.
+* Only PX4 manual_control_setpoint steers Ron. Center pitch and yaw within 2%
+  after session entry, source changes or input loss. Samples expire after 100 ms.
+  Positive pitch requests forward speed (half the wheel trip, capped at 10 turns/s
+  at full input). Positive yaw requests a right turn (2 rad/s at full input).
+  Missing input zeros both references. Commander retains its own loss checks.
 
 ## Inhibits and measurement plan
 
-Keep motor power isolated for configuration and inspection. Select the driver session explicitly. ODRV_BAL_EN defaults off. Parameters
+Disconnect motor power for offline setup and inspection. For live shadow and recovery follow the shared-power precautions in UNIFIED.md. Select the driver session explicitly. ODRV_BAL_EN defaults off. Parameters
 are read while disarmed. Do not rely on parameter edits as an emergency stop.
 Use odrive_can status to see
 driver state, faults, peak tick interval, encoder ages and the last applied
@@ -176,7 +176,7 @@ The client calculates mass-weighted neutral and current CG vectors, then
 encodes current height times the tangent of their forward angle difference.
 PX4 requests minus atan2(shift, height), so a forward shift asks for a
 backward lean. This quasi-static model assumes a calibrated neutral trim.
-RCG2 can add externally modeled reaction torque. No inertial model is inferred here. Joint kinematics, physical
+RCG3 can add externally modeled reaction torque. No inertial model is inferred here. Joint kinematics, physical
 link masses, load estimation and an arm-motion interlock remain external.
 Do not stream recorded or stale inputs. The client measures time from line
 receipt, not sensor acquisition. Supply current estimates only and stop
@@ -205,8 +205,8 @@ Use the accepted echo and applied angle to confirm receipt and response.
 
 ## ODrive diagnostics and recovery
 
-Run from Tools/ron-link, with exclusive UART access. Capture a timestamped
-session while commissioning with motor power isolated.
+Run from Tools/ron-link, with exclusive UART access. Follow the shared-power precautions in UNIFIED.md and capture a timestamped
+session with both drives idle.
 
 ```sh
 target/debug/ron-link "$LINK" diagnostics | tee "drives-$(date +%Y%m%d-%H%M%S).csv"
@@ -243,8 +243,13 @@ control even if followed immediately by a clean heartbeat.
 
 ### Explicit clear
 
-Save diagnostics first. Restrain the robot, isolate motor power, resolve
-the cause and check that no other axes share the controller. Legacy
+Save diagnostics first. On Ron the powered ODrive also supplies the motors.
+Restrain the chassis with both wheels suspended and clear, keep the
+cutoff accessible and verify both axes are stationary. Resolve the cause
+and check that no other axes share the controller. For idle watchdog
+expiry, verify both healthy idle heartbeats after clearing. The watchdog
+can expire again during the handover to shadow. Shadow polls the healthy
+idle pair and cannot clear an existing fault. A successful clear does not qualify the robot for motion. Legacy
 ClearErrors affects the entire ODrive, including other axes on that board.
 Disarm PX4, set ODRV_BAL_EN to zero and verify both nodes are idle.
 Stop the diagnostic reader before issuing this command.

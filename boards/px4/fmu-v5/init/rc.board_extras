@@ -1,0 +1,40 @@
+#!/bin/sh
+# rcS sources this inside two if blocks. NSH reserves one depth slot.
+set RON_BOOT no
+if param compare -s ODRV_BAL_SHDW 0
+then
+	if param compare SYS_HITL 0
+	then
+		if param compare COM_ARM_ON_BOOT 0
+		then
+			set RON_BOOT yes
+		fi
+	fi
+fi
+
+if [ "$RON_BOOT" = yes ]
+then
+	if ron_estimator start
+	then
+		echo "Ron estimator started"
+	else
+		set RON_BOOT no
+	fi
+fi
+
+if [ "$RON_BOOT" = yes ]
+then
+	if ron_mixer start
+	then
+		if ron_controller start
+		then
+			if odrive_can start boot confirm
+			then
+				echo "Ron driver started"
+			else
+				echo "Ron startup inhibited"
+			fi
+		fi
+	fi
+fi
+unset RON_BOOT
