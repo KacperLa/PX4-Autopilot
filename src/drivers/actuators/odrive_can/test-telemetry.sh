@@ -16,7 +16,7 @@ cat >"$work/test.cpp" <<'CPP'
 #define ORB_ID(x) x
 enum Topic {ron_balance_status,ron_drive_status,ron_balance_trace,ron_odometry,wheel_encoders};
 bool pending[5]{};
-struct Sample {uint64_t timestamp{1000000};};
+struct Sample {uint64_t timestamp{1000000};uint16_t capture_ms{};uint8_t capture_phase{};};
 using ron_balance_status_s=Sample; using ron_drive_status_s=Sample;
 using ron_balance_trace_s=Sample; using ron_odometry_s=Sample; using wheel_encoders_s=Sample;
 uint64_t now=1000000;
@@ -83,6 +83,7 @@ int main(){
  for(auto &p:pending)p=true;
  now=1000000;
  m.slots=5; assert(stream->send() && m.slots==0);
+ pending[ron_balance_trace]=true; m.slots=2; assert(stream->send() && sent.back()==15);
  delete stream;
 }
 CPP

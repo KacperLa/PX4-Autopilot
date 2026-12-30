@@ -12,7 +12,9 @@ inline constexpr uint8_t PreflightDisarm = 13;
 
 inline bool recoverable_stop(uint8_t id)
 {
-	return id == 5 || id == PreflightDisarm;
+	// All known balance stops share the same disarmed qualification.
+	// Bench interlocks (10) and unknown codes never use this path.
+	return (id >= 1 && id <= 9) || id == 11 || id == 12 || id == PreflightDisarm;
 }
 
 template<class Armed, class Status>
@@ -62,6 +64,21 @@ Gate gate(uint64_t now, const Armed &armed, const Status &status, bool saw_disar
 		return Gate::Run;
 	}
 	return status.nav_state == Status::NAVIGATION_STATE_MANUAL ? Gate::Run : Gate::Fault;
+}
+
+// Either Commander publication can arrive first. A split pair can only
+// start a stop. Both reports must agree before a new session is possible.
+template<class Armed, class Status>
+bool operator_stop_edge(uint64_t now, const Armed &a, const Status &s)
+{
+	const bool down = s.arming_state == Status::ARMING_STATE_DISARMED;
+	return (!a.armed || down) && !a.kill && !a.termination && !a.lockdown && !a.in_esc_calibration_mode
+	       && !s.failsafe && (s.nav_state == Status::NAVIGATION_STATE_MANUAL
+				|| s.nav_state == Status::NAVIGATION_STATE_AUTO_LOITER)
+	       && fresh(now, a.timestamp, a.armed ? 750000 : 20000)
+	       && fresh(now, s.timestamp, down ? 20000 : 750000)
+	       && (down ? s.latest_disarming_reason == Status::ARM_DISARM_REASON_COMMAND_EXTERNAL
+		   : s.arming_state == Status::ARMING_STATE_ARMED);
 }
 
 // Link liveness may use a longer timeout. Motion requires fresh encoder data.

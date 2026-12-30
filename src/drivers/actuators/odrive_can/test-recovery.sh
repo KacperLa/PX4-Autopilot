@@ -82,7 +82,7 @@ struct ODriveCAN {
     }
     struct Param {int v; int get() const {return v;}} _param_balance{1}, _param_control_mode{1};
     bool configuration_valid() const {return true;}
-    bool watchdog_pair(uint64_t) const;
+    bool watchdog_pair(uint64_t,bool *waiting=nullptr) const;
     void diagnostics(uint64_t,bool);
     void hb(unsigned i, uint32_t error=0){
         auto &a=_axes[i];
@@ -106,7 +106,7 @@ sed -n '/^void ODriveCAN::diagnostics(/,/^}/p' Balance.cpp >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 int main(){
     using State=ODriveCAN::DriverState;
-    for(uint8_t id:{5,13}) {
+    for(uint8_t id:{1,2,3,4,5,6,7,8,9,11,12,13}) {
         ODriveCAN d;
         d._state=State::FaultLatched; d._session=ron::Session::Hardware;
         d._revoked=true; d._fault_id=id; d._clear.sent=1; d._clear.result=2;
@@ -115,9 +115,9 @@ int main(){
         for(auto &a:d._axes)a.encoder_timestamp=now_us;
         d.hb(0); d.hb(1); d.tick(false); assert(d._diag.clear_ready && d._revoked);
         d.request();
-        for(int i=0;i<23;i++){
+        for(int i=0;i<24;i++){
             auto b=d;
-            if(i==0)b._fault_id=12;
+            if(i==0)b._fault_id=255;
             if(i==1)b.disarmed=false;
             if(i==2)b._link[1].isolated=true;
             if(i==3)b._link[0].stopping=1;
@@ -139,7 +139,8 @@ int main(){
             if(i==19)b._boot_wait=true;
             if(i==20)b._command_sub.cmd.fault=id==5?13:5;
             if(i==21)b._diag.fault=id==5?13:5;
-            if(i==22)b._fault_id=b._diag.fault=b._command_sub.cmd.fault=1;
+            if(i==22)b._fault_id=b._diag.fault=b._command_sub.cmd.fault=10;
+            if(i==23)b._link[0].failed_at=now_us;
             b.diagnostics(now_us,false);
             assert(b._revoked && b._state==State::FaultLatched && !b.clears && !b.snapshots);
         }
@@ -162,7 +163,7 @@ int main(){
             if(i==0) bad._revoked=true;
             if(i==1) bad._config_changed=true;
             if(i==2) bad._axes[side].encoder_timestamp=1;
-            if(i==3) bad._axes[side].encoder.velocity_turns_s=-0.03f;
+            if(i==3) bad._axes[side].encoder.velocity_turns_s=__builtin_nanf("");
             if(i==4) bad._axes[side].heartbeat.axis_state=8;
             if(i==5) bad._link[side].isolated=true;
             if(i==6) bad._axes[side].heartbeat.motor_flags=1;
@@ -171,9 +172,22 @@ int main(){
             if(i==9) bad._param_balance.v=0;
             if(i==10) bad._detail[side].value[0]=2;
             if(i==11) bad._axes[side].heartbeat_timestamp=1;
-            assert(!bad.watchdog_pair(now_us));
+            bool waiting=true;
+            assert(!bad.watchdog_pair(now_us,&waiting));
+            assert(waiting==(i==2 || i==11));
+            if(waiting){
+                bad._clear.sent=now_us;
+                assert(!bad.watchdog_pair(now_us,&waiting) && !waiting);
+            }
             bad.request(); bad.diagnostics(now_us,false); assert(!bad.clears);
         }
+        for(float v:{-0.03f,0.03f,-0.25f,0.25f}){
+            auto moving=d;
+            moving._axes[side].encoder.velocity_turns_s=v;
+            bool waiting=true;
+            assert(moving.watchdog_pair(now_us,&waiting) && !waiting);
+        }
+        d._axes[side].encoder.velocity_turns_s=-0.25f;
         d.request(); d.tick(d.watchdog_pair(now_us)); assert(d.clears==1);
         d.hb(side); d.tick(d.watchdog_pair(now_us)); assert(d._clear.result==1);
         d.hb(1-side); d.tick(d.watchdog_pair(now_us));

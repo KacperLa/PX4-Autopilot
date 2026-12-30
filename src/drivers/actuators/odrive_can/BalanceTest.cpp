@@ -601,3 +601,46 @@ TEST(ManualSteering, OnlyFreshSelectedInputAfterCenter)
 	m.valid = false;
 	apply(++m.timestamp_sample, 0, 0);
 }
+
+#include "DriveTrim.hpp"
+
+TEST(DriveTrim, FeedforwardIntegralAntiWindupAndBleed)
+{
+	ron::DriveTrim trim{};
+	// Zero gains stay strictly zero.
+	EXPECT_FLOAT_EQ(trim.update(true, 0.004f, 1.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.f, 0.f), 0.f);
+
+	// Immediate feedforward plus integral growth when speed lags setpoint.
+	const float d1 = trim.update(true, 0.004f, 1.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.04f, 0.10f);
+	EXPECT_NEAR(d1, 0.04f + 0.0004f, 1e-5f);
+
+	// Dynamic tilt headroom clamp keeps trim + drive_lean <= tilt - 0.05.
+	float d = d1;
+	for (int k = 0; k < 2000; ++k) {
+		d = trim.update(true, 0.004f, 2.0f, 0.0f, 0.15f, 0.09f, 0.35f, false, 0.05f, 0.20f);
+	}
+	EXPECT_LE(d, 0.18f + 1e-5f);
+	EXPECT_LE(0.09f + d, 0.35f - 0.05f + 1e-5f);
+
+	// Outward saturation blocks further positive integration, while reverse unwinds.
+	const float before_sat = trim.integral();
+	trim.update(true, 0.004f, 2.0f, 0.0f, 0.15f, 0.09f, 0.35f, true, 0.05f, 0.20f);
+	EXPECT_FLOAT_EQ(trim.integral(), before_sat);
+	trim.update(true, 0.004f, -1.0f, 0.5f, 0.15f, 0.09f, 0.35f, true, 0.05f, 0.20f);
+	EXPECT_LT(trim.integral(), before_sat);
+
+	// Stick release drops feedforward immediately and rapidly bleeds integral to zero.
+	const float released = trim.update(true, 0.004f, 0.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.05f, 0.20f);
+	EXPECT_LT(released, before_sat);
+	for (int k = 0; k < 500; ++k) {
+		trim.update(true, 0.004f, 0.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.05f, 0.20f);
+	}
+	EXPECT_FLOAT_EQ(trim.drive_lean(), 0.f);
+	EXPECT_FLOAT_EQ(trim.integral(), 0.f);
+
+	// Inactive resets immediately.
+	trim.update(true, 0.004f, 1.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.04f, 0.10f);
+	EXPECT_GT(trim.drive_lean(), 0.f);
+	EXPECT_FLOAT_EQ(trim.update(false, 0.004f, 1.0f, 0.0f, 0.09f, 0.09f, 0.35f, false, 0.04f, 0.10f), 0.f);
+	EXPECT_FLOAT_EQ(trim.integral(), 0.f);
+}

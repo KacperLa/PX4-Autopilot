@@ -55,7 +55,7 @@
 	assert(std::isnan(v.update(235000, 235000, NAN)));
 }
 // Exercise the actual hardware session consumer with a fake CAN sink.
-for (int test = 0; test < 27; ++test) {
+for (int test = 0; test < 42; ++test) {
 	ODriveCAN d;
 	clock_us = 1000000;
 	d._session = ron::Session::Hardware;
@@ -99,12 +99,70 @@ for (int test = 0; test < 27; ++test) {
 		if (test == 21) { s.failsafe = true; }
 		if (test == 22) { s.nav_state = 99; }
 	}
-	if (test >= 23) {
+	if (test >= 23 && test <= 26) {
 		s.nav_state = vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER;
 		s.nav_state_timestamp = clock_us - 500;
 		if (test == 24) { s.failsafe = true; }
 		if (test == 25) { a.kill = true; }
 		if (test == 26) { s.nav_state_timestamp = clock_us - 100; }
+	}
+	if (test >= 27) {
+		d._last_control_update = d._last_command;
+		a.armed = test == 28;
+		s.arming_state = (test == 29 || test == 30) ? vehicle_status_s::ARMING_STATE_ARMED
+				: vehicle_status_s::ARMING_STATE_DISARMED;
+		s.latest_disarming_reason = vehicle_status_s::ARM_DISARM_REASON_COMMAND_EXTERNAL;
+		if (test == 31) { a.kill = true; }
+		if (test == 32) { s.failsafe = true; }
+		if (test == 33) { d.drop = 2; }
+		if (test == 34) { cmd.fault = 5; }
+		if (test == 35) { s.timestamp -= 20001; }
+		if (test == 36) { s.nav_state = vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER; }
+		if (test == 37) { d._state = ODriveCAN::DriverState::WaitingForClosedLoop; }
+		if (test == 41) { d._command_sub.updated = false; }
+		d.service_motion();
+		assert(d._revoked && d.attempts == 4);
+		if (test >= 31 && test <= 35) {
+			assert(!d._operator_stop && d._fault_id);
+			continue;
+		}
+		assert(d._operator_stop && !d._fault_id);
+		for (int i : {0, 1}) {
+			assert(command(d.tx[i].id) == Command::SetInputTorque && get_le<float>(d.tx[i].data) == 0);
+			assert(command(d.tx[i+2].id) == Command::SetAxisRequestedState && d.tx[i+2].data[0] == 1);
+		}
+		clock_us += 4000;
+		a.armed = false;
+		if (test != 30) { s.arming_state = vehicle_status_s::ARMING_STATE_DISARMED; }
+		if (test == 38) { a.lockdown = true; }
+		if (test == 39) { d._detail[1].trip = true; }
+		d._axes[0].heartbeat.axis_state = 1;
+		d.refresh();
+		d.service_links(clock_us);
+		d.finish_operator_stop();
+		assert(d._revoked);
+		if (test == 30 || test == 38 || test == 39) {
+			assert(d._fault_id && !d._operator_stop);
+			continue;
+		}
+		assert(!d._fault_id && d._operator_stop && d._link[1].stopping);
+		clock_us += test == 40 ? 150000 : 4000;
+		if (test != 40) { d._axes[1].heartbeat.axis_state = 1; }
+		d.refresh();
+		d.service_links(clock_us);
+		d.finish_operator_stop();
+		assert(!d._operator_stop);
+		if (test == 40) {
+			assert(d._revoked && d._fault_id == 12);
+			continue;
+		}
+		assert(!d._revoked && !d._fault_id && d._state == ODriveCAN::DriverState::Disarmed);
+		assert(d._session_id == clock_us && d._session_id != cmd.session && !d._saw_disarm);
+		assert(!d._last_command && !d._last_control_update && d.tx.size() == 4);
+		d._command_sub.updated = true;
+		d.service_motion();
+		assert(!d._fault_id && d.tx.size() == 4 && d._saw_disarm);
+		continue;
 	}
 	switch (test) {
 	case 1: cmd.session--; d._last_command = clock_us - 8001; break;

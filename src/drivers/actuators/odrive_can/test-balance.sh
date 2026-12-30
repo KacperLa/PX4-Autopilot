@@ -19,3 +19,5 @@ fi
 g++ -std=c++17 -Wall -Wextra -Werror "${args[@]}" BalanceTest.cpp CANSimpleTest.cpp \
     "$work/controller.o" -lgtest_main -lgtest -pthread -o "$work/bridge"
 "$work/bridge"
+g++ -std=c++17 -Wall -Wextra -Werror CaptureTest.cpp "$work/controller.o" -o "$work/capture"
+"$work/capture"

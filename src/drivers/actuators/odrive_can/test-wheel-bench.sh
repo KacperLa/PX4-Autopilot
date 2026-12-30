@@ -71,8 +71,10 @@ struct ODriveCAN {
 	TestTopic<vehicle_status_s> _status_sub;
 	uint64_t _session_id{}, _first_feedback{}, _last_command{}, _peak_interval{}, _balance_tick{};
 	bool _saw_disarm{};
-	void restart_disarmed(uint64_t){assert(false);}
+	void restart_disarmed(uint64_t);
 	bool reload_gain(uint64_t){return false;}
+	bool _operator_stop{};
+	void finish_operator_stop();
 	void service_motion();
 	struct { uint64_t sent{}; int result{}; } _clear;
 	bool watchdog_pair(uint64_t) const {return false;}
@@ -457,6 +459,7 @@ int main() {
 	}
 }
 CPP
-tail -n +3 DriveIO.cpp > "$work/DriveIO.test.inc"
+sed -n '/^void ODriveCAN::restart_disarmed(/,/^}/p' ODriveCAN.cpp > "$work/DriveIO.test.inc"
+tail -n +3 DriveIO.cpp >> "$work/DriveIO.test.inc"
 g++ "${@:2}" -std=c++17 -DRON_UNIFIED -DRON_BALANCE -Wall -Wextra -Werror -I. "$work/bench.cpp" "$1" -o "$work/test"
 "$work/test"

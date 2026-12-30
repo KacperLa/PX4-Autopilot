@@ -590,13 +590,15 @@ void ODriveCAN::stop_once()
 
 // The board-wide clear must never erase an unrelated fault, even one
 // masked by a later heartbeat in the same receive batch.
-bool ODriveCAN::watchdog_pair(hrt_abstime now) const
+bool ODriveCAN::watchdog_pair(hrt_abstime now, bool *waiting) const
 {
+	if (waiting) { *waiting = false; }
 	if (_session != ron::Session::Hardware || _state != DriverState::Disarmed || _revoked || _fault_id
 	    || _param_balance.get() != 1 || !configuration_valid() || _config_changed
 	    || _param_control_mode.get() != int32_t(odrive_can::ControlMode::Torque)) { return false; }
 
 	bool expired = false;
+	bool stale = false;
 
 	for (unsigned i = 0; i < AxisCount; ++i) {
 		const auto &a = _axes[i];
@@ -604,16 +606,20 @@ bool ODriveCAN::watchdog_pair(hrt_abstime now) const
 
 		if (_link[i].isolated || _link[i].stopping || _detail[i].other_fault || _detail[i].value[0]
 		    || h.axis_state != uint8_t(odrive_can::AxisState::Idle) || ron::error_flags(h)
-		    || (h.axis_error & ~0x800u) || !ron::fresh(now, a.heartbeat_timestamp, ron::DriveLink::IdleUs)
-		    || !ron::encoder_fresh(now, a.encoder_timestamp)
-		    || !ron::finite_float(a.encoder.velocity_turns_s) || fabsf(a.encoder.velocity_turns_s) >= 0.03f) {
+		    || (h.axis_error & ~0x800u) || !ron::finite_float(a.encoder.velocity_turns_s)) {
 			return false;
 		}
 
+		// Idle is a drive state. Passive rotation is not a torque request.
+		stale |= !ron::fresh(now, a.heartbeat_timestamp, ron::DriveLink::IdleUs)
+			 || !ron::encoder_fresh(now, a.encoder_timestamp);
 		expired |= h.axis_error == 0x800u;
 	}
 
-	return expired || _clear.result == 1;
+	// Only a pre-write sample gap is transient. Never replay an attempted clear.
+	if (waiting) { *waiting = stale && expired && !_clear.sent; }
+
+	return !stale && (expired || _clear.result == 1);
 }
 
 bool ODriveCAN::balance_clear_ready(hrt_abstime now)
@@ -734,18 +740,54 @@ bool ODriveCAN::reload_gain(hrt_abstime now)
 		if (memcmp(&value, &p.reference(), sizeof(value))) { ++edits; }
 		return true;
 	};
-	float kp, kd, kv, ky, trim;
+	const auto read_time = [&edits](const auto &p, int32_t &value, int lo, int hi) {
+		if (param_get(p.handle(), &value) != 0 || value < lo || value > hi) { return false; }
+		const int32_t previous = p.get();
+		if (previous < lo || previous > hi) { return false; }
+		if (value != previous) { ++edits; }
+		return true;
+	};
+	int32_t dwell, saturation, runaway;
+	float kp, kd, kv, ky, trim, torque, ramp, speed, tilt, rate, hold, zone;
 
 	if (!read_gain(_param_kp, kp) || !read_gain(_param_kd, kd) || !read_gain(_param_kv, kv)
-	    || !read_gain(_param_ky, ky) || !read_gain(_param_trim, trim) || edits != 1
+	    || !read_gain(_param_ky, ky) || !read_gain(_param_trim, trim)
+	    || !read_gain(_param_max_torque, torque) || !read_gain(_param_torque_slew, ramp)
+	    || !read_gain(_param_speed_limit, speed) || !read_gain(_param_tilt, tilt)
+	    || !read_gain(_param_rate_limit, rate) || !read_gain(_param_hold_p, hold)
+	    || !read_gain(_param_deadzone, zone) || !read_time(_param_dwell, dwell, 250, 2000)
+	    || !read_time(_param_bal_sat, saturation, 100, 2000) || !read_time(_param_bal_run, runaway, 60, 500)
+	    || edits != 1
 	    || kp <= 0.f || kp > 1000.f || kd <= 0.f || kd > 100.f || kv <= 0.f || kv > 100.f
 	    || ky < 0.f || ky > 100.f || fabsf(trim) > 0.15f) { return false; }
+
+	// One disarmed edit may span multiple UI increments. Never enable a zero-limit setup.
+	const auto valid_limit = [](float before, float after, float maximum) {
+		return before > 0.f && before <= maximum && after > 0.f && after <= maximum;
+	};
+	if (!valid_limit(_param_max_torque.get(), torque, 100.f)
+	    || !valid_limit(_param_torque_slew.get(), ramp, 1000.f)
+	    || !valid_limit(_param_speed_limit.get(), speed, 100.f)
+	    || tilt < 0.1f || tilt > 0.35f
+	    || rate < 0.5f || rate > 5.f
+	    || hold < 0.f || hold > 1.f
+	    || zone < 0.f || zone > 0.01f) { return false; }
 
 	_param_kp.set(kp);
 	_param_kd.set(kd);
 	_param_kv.set(kv);
 	_param_ky.set(ky);
 	_param_trim.set(trim);
+	_param_max_torque.set(torque);
+	_param_torque_slew.set(ramp);
+	_param_speed_limit.set(speed);
+	_param_tilt.set(tilt);
+	_param_rate_limit.set(rate);
+	_param_hold_p.set(hold);
+	_param_deadzone.set(zone);
+	_param_dwell.set(dwell);
+	_param_bal_sat.set(saturation);
+	_param_bal_run.set(runaway);
 	return !configuration_changed() && session_disarmed() && !_parameter_update_sub.updated();
 }
 
@@ -766,6 +808,7 @@ bool ODriveCAN::configuration_changed()
 		|| changed(_param_kp) || changed(_param_kd)
 		|| changed(_param_kv) || changed(_param_ky)
 		|| changed(_param_trim) || changed(_param_speed_limit)
+		|| changed(_param_deadzone) || changed(_param_hold_p)
 		|| changed(_param_radius) || changed(_param_track)
 		|| changed(_param_right_sign) || changed(_param_left_sign)
 		|| changed(_param_max_torque) || changed(_param_torque_slew);
@@ -843,6 +886,7 @@ void ODriveCAN::Run()
 			receive_frames();
 			const auto now = hrt_absolute_time();
 			if (!_boot_wait) { service_links(now); }
+			if (_operator_stop) { finish_operator_stop(); }
 			// Keep the controller evaluating posture with motion authority revoked.
 			if (!_boot_wait && ron::recoverable_stop(_fault_id) && _state == DriverState::FaultLatched) {
 				publish_snapshot(now);
@@ -877,7 +921,7 @@ void ODriveCAN::Run()
 	const hrt_abstime now = hrt_absolute_time();
 
 	// A separately powered controller can boot long before the wheel drives.
-	// A stationary watchdog-only pair may exchange health polls and one
+	// An idle watchdog-only pair may exchange health polls and one
 	// operator-confirmed clear. Motion waits for both clean acknowledgements.
 	if (_boot_wait) {
 		const bool disarmed = session_disarmed();
@@ -893,10 +937,33 @@ void ODriveCAN::Run()
 			_fault_id = 1;
 		}
 
-		if (!_revoked && watchdog_pair(now)) {
+		bool waiting = false;
+
+		if (!_revoked && watchdog_pair(now, &waiting)) {
 			_boot_poll = true;
 			service_links(now);
-			diagnostics(now, !_revoked && !_link[0].isolated && !_link[1].isolated);
+
+			// Do not reuse health replies, telemetry or a queued operator
+			// request from before an interruption. Keep CAN deadlines intact.
+			if (_boot_gap && _link[0].requested > _boot_gap && _link[1].requested > _boot_gap
+			    && _axes[0].heartbeat_timestamp > _boot_gap && _axes[1].heartbeat_timestamp > _boot_gap
+			    && _axes[0].encoder_timestamp > _boot_gap && _axes[1].encoder_timestamp > _boot_gap
+			    && _link[0].confirmed(now) && _link[1].confirmed(now)) {
+				_boot_gap = 0;
+			}
+
+			diagnostics(now, !_boot_gap && !_revoked && !_link[0].isolated && !_link[1].isolated);
+			report_feedback(now);
+			return;
+		}
+
+		if (_boot_poll && waiting) {
+			_boot_gap = now;
+			_pending_clear = {};
+
+			if (_diag.clear_ready) { _diag.timestamp = 0; }
+
+			diagnostics(now, false);
 			report_feedback(now);
 			return;
 		}

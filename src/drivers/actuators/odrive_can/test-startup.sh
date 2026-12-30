@@ -34,17 +34,21 @@ cat >"$work/boot.cpp" <<'CPP'
 #include <cassert>
 #include <initializer_list>
 struct Driver {
- bool _boot_poll=false; struct {int result=0;} _clear; struct {bool isolated=false;} _link[2];
+ bool _boot_poll=false; struct {int result=0;} _clear; struct {bool isolated=false; uint64_t requested{}; bool confirmed(uint64_t) const{return requested!=0;}} _link[2];
+ uint64_t _boot_gap{};
+ struct {uint64_t timestamp{};bool clear_ready{};} _diag;
+ struct {uint64_t timestamp{};} _pending_clear;
+ bool stale=false;
  bool expired=false;
- bool watchdog_pair(uint64_t) const {return expired || _clear.result==1;}
+ bool watchdog_pair(uint64_t,bool *waiting) const {*waiting=stale && expired;return !stale && (expired || _clear.result==1);}
  bool _boot_wait=true, _revoked=false, changed=false, disarmed=true, healthy=true;
  int _fault_id=0, reports=0, links=0;
  struct {bool trip=false;} _detail[2]{};
- struct {odrive_can::Heartbeat heartbeat{}; uint64_t encoder_timestamp{};} _axes[2]{};
+ struct {odrive_can::Heartbeat heartbeat{}; uint64_t encoder_timestamp{},heartbeat_timestamp{};} _axes[2]{};
  bool session_disarmed(){return disarmed;}
  bool configuration_changed(){return changed;}
  bool axes_ready(uint64_t){return healthy;}
- void diagnostics(uint64_t,bool clear){assert(clear==(_boot_poll && !_revoked));reports++;}
+ void diagnostics(uint64_t,bool clear){assert(clear==(_boot_poll && !_revoked && !_boot_gap));reports++;}
  void report_feedback(uint64_t){}
  void service_links(uint64_t){links++;}
  void tick(uint64_t now){
@@ -87,6 +91,23 @@ int main(){
    if(i>=2){blocked.expired=false;blocked.healthy=true;blocked._clear.result=i==2?0:5;}
    blocked.tick(100002000);
    assert(blocked._revoked && blocked._boot_wait && blocked.links==1);
+ }
+ {
+   auto gap=recovering;
+   gap._pending_clear.timestamp=100000000;
+   gap._diag={100000000,true};
+   gap.stale=true;
+   gap.tick(100002000);
+   assert(gap._boot_wait && gap._boot_gap && !gap._revoked && gap.links==1);
+   assert(!gap._pending_clear.timestamp && !gap._diag.timestamp);
+   gap.stale=false;
+   for(auto &axis:gap._axes)axis.encoder_timestamp=axis.heartbeat_timestamp=100003000;
+   gap._link[0].requested=100003000;
+   gap.tick(100004000);
+   assert(gap._boot_gap && !gap._revoked && gap._boot_wait);
+   gap._link[1].requested=100005000;
+   gap.tick(100006000);
+   assert(!gap._boot_gap && !gap._revoked && gap._boot_wait && gap._boot_poll);
  }
  recovering.expired=false;recovering.healthy=true;recovering._clear.result=1;
  recovering.tick(100002000);

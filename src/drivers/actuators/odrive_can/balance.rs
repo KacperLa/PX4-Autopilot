@@ -37,7 +37,11 @@ pub struct Input {
     roll_rate: f32,
     cg: f32,
     reaction: f32,
+    deadzone: f32,
+    ky_ff: f32,
+    drive_lean: f32,
 }
+const _: () = assert!(core::mem::size_of::<Input>() == 120);
 
 #[repr(C)]
 #[derive(Debug, Default, PartialEq)]
@@ -65,10 +69,13 @@ fn demand(i: &Input) -> Option<Effort> {
             && i.kd > 0.
             && i.kv > 0.
             && i.ky >= 0.
+            && i.ky_ff >= 0.
             && i.kp <= 1000.
             && i.kd <= 100.
             && i.kv <= 100.
             && i.ky <= 100.
+            && i.ky_ff <= 10.
+            && i.drive_lean.abs() <= 0.20
             && (0.1..=0.35).contains(&i.tilt)
             && (0.5..=5.).contains(&i.rate_limit)
             && i.cg.abs() <= 0.1
@@ -79,6 +86,7 @@ fn demand(i: &Input) -> Option<Effort> {
             && i.slew <= 1000.
             && i.speed_limit > 0.
             && i.speed_limit <= 100.
+            && (0.0..=0.01).contains(&i.deadzone)
             && i.trim.abs() <= 0.15
             && i.dt > 0.
             && i.dt <= 0.012
@@ -113,7 +121,8 @@ fn demand(i: &Input) -> Option<Effort> {
             || i.rate.abs() > 0.25
             || i.yaw_rate.abs() > 0.25
             || i.speed_sp != 0.
-            || i.yaw_sp != 0.)
+            || i.yaw_sp != 0.
+            || i.drive_lean != 0.)
     {
         return None;
     }
@@ -160,11 +169,20 @@ pub struct Terms {
 }
 
 fn contributions(i: &Input, speed: f32) -> Terms {
+    // Continuous at both edges. Preserve the unmodified error for protection.
+    let error = i.lean - i.trim - i.cg - i.drive_lean;
+    let residual = if error > i.deadzone {
+        error - i.deadzone
+    } else if error < -i.deadzone {
+        error + i.deadzone
+    } else {
+        0.
+    };
     Terms {
-        p: i.kp * (i.lean - i.trim - i.cg),
+        p: i.kp * residual,
         d: i.kd * i.rate,
         v: i.kv * (speed - i.speed_sp),
-        turn: i.ky * (i.yaw_sp - i.yaw_rate),
+        turn: i.ky_ff * i.yaw_sp + i.ky * (i.yaw_sp - i.yaw_rate),
     }
 }
 
@@ -285,8 +303,49 @@ mod tests {
         }
     }
     #[test]
+    fn trim_deadzone_only_changes_proportional_effort() {
+        let mut i = Input { trim: 0.03, deadzone: 0.005, rate: 0.02, ..sample() };
+        for side in [-1., 1.] {
+            i.lean = i.trim + side * 0.004;
+            let terms = contributions(&i, 0.1);
+            assert_eq!(terms.p, 0.);
+            assert_eq!(terms.d, i.kd * i.rate);
+            assert_eq!(terms.v, i.kv * 0.1);
+            i.lean = i.trim + side * 0.006;
+            assert!((contributions(&i, 0.).p - i.kp * side * 0.001).abs() < 1e-6);
+        }
+        i.deadzone = 0.;
+        assert_eq!(contributions(&i, 0.).p, i.kp * (i.lean - i.trim));
+        for deadzone in [-0.001, 0.011, f32::NAN] {
+            assert!(demand(&Input { deadzone, ..i }).is_none());
+        }
+        i.deadzone = 0.01;
+        i.tilt = 0.1;
+        i.trim = 0.099;
+        i.lean = 0.101;
+        assert!(demand(&i).is_none());
+        i.lean = i.trim;
+        i.rate = i.rate_limit;
+        assert!(demand(&i).is_none());
+    }
+    #[test]
     fn mirrored_wheels_and_yaw() {
-        let mut i = sample();
+        let mut i = Input {
+            tilt: 0.35,
+            rate_limit: 5.,
+            kp: 12.,
+            kd: 2.,
+            kv: 0.4,
+            ky: 0.4,
+            limit: 2.,
+            slew: 1000.,
+            speed_limit: 5.,
+            right_sign: 1,
+            left_sign: -1,
+            dt: 0.004,
+            active: 1,
+            ..Input::default()
+        };
         i.lean = 0.05;
         let a = controller(&i).unwrap();
         assert!(a.right > 0. && a.left == -a.right);
@@ -443,5 +502,50 @@ mod physical_tests {
         ] {
             assert!(controller(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn yaw_feedforward_and_drive_lean_respect_limits() {
+        let mut i = Input {
+            tilt: 0.35,
+            rate_limit: 5.,
+            kp: 12.,
+            kd: 2.,
+            kv: 0.4,
+            ky: 0.4,
+            limit: 2.,
+            slew: 1000.,
+            speed_limit: 5.,
+            right_sign: 1,
+            left_sign: -1,
+            dt: 0.004,
+            active: 1,
+            ..Input::default()
+        };
+        i.ky = 1.0;
+        i.ky_ff = 1.5;
+        i.yaw_sp = 0.8;
+        i.yaw_rate = 0.8;
+        // At matched yaw rate, feedback is zero and feedforward carries turn torque.
+        let t = contributions(&i, 0.0);
+        assert!((t.turn - 1.2).abs() < 1e-6);
+        assert!(demand(&Input { ky_ff: -0.1, ..i }).is_none());
+        assert!(demand(&Input { ky_ff: 10.1, ..i }).is_none());
+        assert!(demand(&Input { ky_ff: f32::NAN, ..i }).is_none());
+
+        // Positive drive_lean shifts proportional error negative to lean forward,
+        // while never shifting the raw tilt trip threshold.
+        i.yaw_sp = 0.0;
+        i.yaw_rate = 0.0;
+        i.trim = 0.09;
+        i.lean = 0.09;
+        i.drive_lean = 0.04;
+        let t2 = contributions(&i, 0.0);
+        assert!((t2.p - (-i.kp * 0.04)).abs() < 1e-5);
+        assert!(demand(&Input { drive_lean: 0.21, ..i }).is_none());
+        assert!(demand(&Input { drive_lean: -0.21, ..i }).is_none());
+        assert!(demand(&Input { active: 0, drive_lean: 0.01, ..i }).is_none());
+        // Raw tilt trip still fires at i.tilt regardless of drive_lean.
+        assert!(demand(&Input { lean: i.tilt + 0.001, drive_lean: 0.15, ..i }).is_none());
     }
 }

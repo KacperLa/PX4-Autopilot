@@ -54,3 +54,8 @@ uint8 test_motor # 0 disabled, 1 right, 2 left
 uint8 test_phase # 0 waiting, 1 entering, 2 running, 3 stopped
 uint8 test_stop
 uint8 ORB_QUEUE_LENGTH = 8
+
+# Supervised identification. Separate from payload reaction compensation.
+float32 capture_nm  # signed common demand before mixer limits, per motor
+uint16 capture_ms  # elapsed since start of baseline
+uint8 capture_phase  # 0 waiting, 1 ready, 2 baseline, 3 fit, 4 quiet, 5 check, 6 settling, 7 complete, 8 cancelled

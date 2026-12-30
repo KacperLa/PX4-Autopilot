@@ -31,6 +31,7 @@ private:
 	uORB::Subscription _odom{ORB_ID(ron_odometry)};
 	uORB::Subscription _wheels{ORB_ID(wheel_encoders)};
 	unsigned _side{0};
+	uint64_t _capture_report{};
 	uORB::Subscription _trace{ORB_ID(ron_balance_trace)};
 
 	bool send() override
@@ -97,6 +98,17 @@ private:
 			packet.payload_length = ron::TraceLength;
 			ron::encode_trace(trace, packet.payload);
 			mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+
+			if (available() && trace.timestamp - _capture_report >= 100000) {
+				_capture_report = trace.timestamp;
+				memset(packet.payload, 0, sizeof(packet.payload));
+				packet.payload_length = 15;
+				memcpy(packet.payload, "RBI1", 4);
+				memcpy(packet.payload + 4, &trace.timestamp, 8);
+				memcpy(packet.payload + 12, &trace.capture_ms, 2);
+				packet.payload[14] = trace.capture_phase;
+				mavlink_msg_tunnel_send_struct(_mavlink->get_channel(), &packet);
+			}
 			sent = true;
 		}
 

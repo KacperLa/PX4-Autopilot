@@ -20,10 +20,11 @@ struct BalanceInput {
 	int32_t right_sign, left_sign;
 	float prev_right, prev_left, dt;
 	uint32_t active;
-	float tilt, rate_limit, roll_rate, cg, reaction;
+	float tilt, rate_limit, roll_rate, cg, reaction, deadzone;
+	float ky_ff, drive_lean;
 };
 struct BalanceOutput { float right, left; };
-static_assert(sizeof(BalanceInput) == 108 && sizeof(BalanceOutput) == 8, "balance ABI");
+static_assert(sizeof(BalanceInput) == 120 && sizeof(BalanceOutput) == 8, "balance ABI");
 extern "C" int32_t ron_balance_step(const BalanceInput *, BalanceOutput *);
 
 struct BalanceEffort { float common, turn; };

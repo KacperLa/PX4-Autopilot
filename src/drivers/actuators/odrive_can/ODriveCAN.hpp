@@ -99,7 +99,8 @@ private:
 	bool _revoked{};
 	bool _boot_wait{};
 	bool _boot_poll{};
-	bool watchdog_pair(hrt_abstime now) const;
+	hrt_abstime _boot_gap{};
+	bool watchdog_pair(hrt_abstime now, bool *waiting = nullptr) const;
 	bool balance_clear_ready(hrt_abstime now);
 	void restart_disarmed(hrt_abstime now);
 	bool _config_changed{};
@@ -119,6 +120,8 @@ private:
 	bool _registered{};
 	hrt_abstime _session_id{}, _first_feedback{}, _last_command{};
 	void publish_snapshot(hrt_abstime now);
+	bool _operator_stop{};
+	void finish_operator_stop();
 	void service_motion();
 	void report_feedback(hrt_abstime now);
 	void bench(hrt_abstime now, bool allowed, bool transient, hrt_abstime dt);
@@ -203,6 +206,8 @@ private:
 		(ParamFloat<px4::params::ODRV_BAL_KV>) _param_kv,
 		(ParamFloat<px4::params::ODRV_BAL_KY>) _param_ky,
 		(ParamFloat<px4::params::ODRV_BAL_TRIM>) _param_trim,
+		(ParamFloat<px4::params::ODRV_BAL_DZ>) _param_deadzone,
+		(ParamFloat<px4::params::ODRV_HOLD_P>) _param_hold_p,
 		(ParamFloat<px4::params::ODRV_BAL_VMAX>) _param_speed_limit,
 		(ParamFloat<px4::params::ODRV_OD_RADIUS>) _param_radius,
 		(ParamFloat<px4::params::ODRV_OD_TRACK>) _param_track,

@@ -28,6 +28,46 @@ void ODriveCAN::publish_snapshot(hrt_abstime now)
 	_feedback_pub.publish(w);
 }
 
+void ODriveCAN::finish_operator_stop()
+{
+	actuator_armed_s a{};
+	vehicle_status_s s{};
+	_armed_sub.copy(&a);
+	_status_sub.copy(&s);
+	const auto now = hrt_absolute_time();
+	if (_fault_id || _state == DriverState::FaultLatched) {
+		_operator_stop = false;
+		return;
+	}
+	if (!ron::disarmed(now, a, s) || s.failsafe
+	    || s.latest_disarming_reason != vehicle_status_s::ARM_DISARM_REASON_COMMAND_EXTERNAL
+	    || (s.nav_state != vehicle_status_s::NAVIGATION_STATE_MANUAL
+		&& s.nav_state != vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER)
+	    || configuration_changed() || !ron::fresh(now, _last_idle_command, ron::DriveLink::IdleUs)) {
+		_operator_stop = false;
+		enter_fault("disarm not confirmed", 1);
+		return;
+	}
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const auto &axis = _axes[i];
+		if (_link[i].isolated || _link[i].failed_at || _detail[i].trip || !axis.heartbeat.healthy()
+		    || !ron::encoder_fresh(now, axis.encoder_timestamp)) {
+			_operator_stop = false;
+			enter_fault("disarm feedback lost", 12);
+			return;
+		}
+	}
+	for (unsigned i = 0; i < AxisCount; ++i) {
+		const auto &axis = _axes[i];
+		if (_link[i].stopping || axis.heartbeat_timestamp <= _last_idle_command
+		    || axis.encoder_timestamp <= _last_idle_command
+		    || axis.heartbeat.axis_state != uint8_t(odrive_can::AxisState::Idle)) { return; }
+	}
+	if (_state != DriverState::Disarmed || !axes_ready(now)) { return; }
+	_operator_stop = false;
+	restart_disarmed(now);
+}
+
 void ODriveCAN::service_motion()
 {
 	// The rate controller can preempt this queue during CAN processing.
@@ -75,6 +115,22 @@ void ODriveCAN::service_motion()
 	    && (!received || (current && !cmd.authorized && !cmd.fault))
 	    && age <= (_last_command ? 8000u : 12000u) && reload_gain(now)) {
 		restart_disarmed(now);
+		return;
+	}
+
+	// Stop immediately even if Commander is between publications. No
+	// motion commands are consumed again until a new disarmed session.
+	if (_session == ron::Session::Hardware && _param_balance.get() == 1 && !_revoked && !_fault_id
+	    && (_state == DriverState::Active || _state == DriverState::WaitingForClosedLoop)
+	    && healthy && configuration_valid() && !configuration_changed()
+	    && ron::fresh(now, _last_control_update, 8000) && age <= 8000
+	    && (!received || !cmd.fault) && ron::operator_stop_edge(now, armed, status)) {
+		_operator_stop = send_zero_and_idle();
+		_revoked = true;
+		for (auto &link : _link) { link.expect_idle(_last_idle_command); }
+		if (!_operator_stop) { enter_fault("disarm write failed", 12); }
+		diagnostics(now, false);
+		report_feedback(now);
 		return;
 	}
 

@@ -15,6 +15,7 @@ cat > "$work/test.cpp" <<'CPP'
 #include <cassert>
 #include <deque>
 #include <cmath>
+#include <cfloat>
 #define PX4_ISFINITE(x) std::isfinite(x)
 #include <initializer_list>
 #include <cerrno>
@@ -76,6 +77,7 @@ struct FakeParam {
 	int get() const {return cached;}
 	const int &reference() const {return cached;}
 	const int *handle() const {return &live;}
+	void set(int n){cached=n;}
 };
 static inline int param_get(const int *p, int *v) { *v = *p; return 0; }
 struct ODriveCAN {
@@ -111,7 +113,7 @@ CPP
 params=$(sed -nE 's/.*\) (_param_[a-z0-9_]+),?$/\1/p' ODriveCAN.hpp)
 test -n "$params"
 for name in $params; do
- case "$name" in _param_kp|_param_kd|_param_kv|_param_ky|_param_trim) echo "FloatParam $name;";; *) echo "FakeParam $name;";; esac
+ case "$name" in _param_kp|_param_kd|_param_kv|_param_ky|_param_trim|_param_max_torque|_param_speed_limit|_param_torque_slew|_param_tilt|_param_rate_limit|_param_deadzone|_param_hold_p) echo "FloatParam $name;";; *) echo "FakeParam $name;";; esac
 done >> "$work/test.cpp"
 cat >> "$work/test.cpp" <<'CPP'
 
@@ -167,6 +169,72 @@ cat >> "$work/test.cpp" <<'CPP'
 		d._param_kp=d._param_kd=d._param_kv={1,1};
 		for(auto &a:d._axes){a.heartbeat.axis_state=1;a.encoder_timestamp=250000;}
 		for(auto &l:d._link)l.answered=249000;
+		d._param_max_torque={.04f,.04f};
+		d._param_tilt={.3f,.3f};
+		d._param_rate_limit={4,4};
+		d._param_bal_sat=d._param_dwell={500,500};
+		d._param_bal_run={160,160};
+		d._param_speed_limit=d._param_torque_slew={1,1};
+		// Several button presses arrive as one absolute value, under the same interlocks.
+		const auto verify = [&](auto field, auto value, auto outside) {
+			auto t=d;
+			(t.*field).live=value;
+			t._parameter_update_sub.pending=true;
+			for(int i=0;i<4;i++){
+				auto b=t;
+				if(i==0)b.disarmed=false;
+				if(i==1)(b.*field).live=outside;
+				if(i==2)b._param_ky.live=1;
+				if(i==3)b._axes[0].heartbeat.axis_state=8;
+				assert(!b.reload_gain(250000) && b.configuration_changed());
+			}
+			assert(t.reload_gain(250000) && (t.*field).get()==(t.*field).live);
+		};
+		verify(&ODriveCAN::_param_bal_run,200,501);
+		verify(&ODriveCAN::_param_bal_sat,450,99);
+		verify(&ODriveCAN::_param_dwell,650,249);
+		verify(&ODriveCAN::_param_deadzone,.006f,.011f);
+		verify(&ODriveCAN::_param_hold_p,.07f,1.01f);
+		verify(&ODriveCAN::_param_tilt,.25f,.36f);
+		verify(&ODriveCAN::_param_rate_limit,3.7f,5.1f);
+		for(auto field:{&ODriveCAN::_param_torque_slew,&ODriveCAN::_param_speed_limit,&ODriveCAN::_param_trim}){
+			for(float delta:{-.05f,.05f}){
+				auto t=d;
+				t._parameter_update_sub.pending=true;
+				(t.*field).live+=delta;
+				for(int i=0;i<6;++i){
+					auto b=t;
+					if(i==0)b.disarmed=false;
+					if(i==1)(b.*field).live=field==&ODriveCAN::_param_trim ? .16f : 0.f;
+					if(i==2)(b.*field).live=NAN;
+					if(i==3)b._param_ky.live=1;
+					if(i==4)b._axes[1].encoder.velocity_turns_s=.04f;
+					if(i==5)b._axes[0].heartbeat.axis_state=8;
+					assert(!b.reload_gain(250000) && b.configuration_changed());
+				}
+				assert(t.reload_gain(250000) && (t.*field).get()==(t.*field).live);
+			}
+		}
+		for(float value:{.01f,.05f,.09f}){
+			auto t=d;
+			t._param_max_torque.live=value;
+			t._parameter_update_sub.pending=true;
+			for(int i=0;i<10;i++){
+				auto b=t;
+				if(i==0)b.disarmed=false;
+				if(i==1)b._param_max_torque.live=0.f;
+				if(i==2)b._param_max_torque.live=NAN;
+				if(i==3)b._param_max_torque.live=101.f;
+				if(i==4)b._param_kp.live=2;
+				if(i==5)b._axes[1].encoder.velocity_turns_s=.04f;
+				if(i==6)b._axes[0].heartbeat.axis_state=8;
+				if(i==7)b._param_max_torque={0,.01f};
+				if(i==8)b._param_torque_slew.live=1.01f;
+				if(i==9)b._revoked=true;
+				assert(!b.reload_gain(250000) && b.configuration_changed());
+			}
+			assert(t.reload_gain(250000) && t._param_max_torque.get()==value);
+		}
 		d._param_kp.live=2;
 		d._parameter_update_sub.pending=true;
 		for(int i=0;i<11;++i){
@@ -176,7 +244,7 @@ cat >> "$work/test.cpp" <<'CPP'
 			if(i==2)bad._param_kp.live=0;
 			if(i==3)bad._param_kp.live=NAN;
 			if(i==4)bad._param_ky.live=1;
-			if(i==5)bad._param_speed_limit.live=1;
+			if(i==5)bad._param_speed_limit.live=1.01f;
 			if(i==6)bad._axes[0].encoder.velocity_turns_s=.04f;
 			if(i==7)bad._link[1].isolated=true;
 			if(i==8)bad._axes[1].heartbeat.axis_state=8;

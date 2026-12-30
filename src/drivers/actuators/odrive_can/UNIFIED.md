@@ -185,6 +185,30 @@ unknown drive state. Retain the independent ODrive watchdog and cutoff.
 
 Simulation and shadow revoke on loss of disarmed authority. After an
 active hardware session returns to disarmed, a fresh session is required.
+On an external disarm from Manual or Hold the hardware driver sends zero
+and idle immediately. Both Commander reports must confirm disarm by the
+next driver tick. Only fresh idle acknowledgements and encoder updates
+from both drives allow a new disarmed session. Re-enabling requires a new
+upright dwell and explicit arm. This path cannot clear a latched fault.
+
+One manual reset covers resolved balance stops (1–9 and 11–13), including
+sustained torque saturation. It cannot clear an isolated link, a changed
+configuration, a bench interlock or a hardware error. The watchdog-only
+board reset remains separate inside the driver. Both axes must be
+healthy and stationary with zero applied torque. The controller must confirm
+upright dwell for the stopped session. Clearing starts a fresh disarmed
+session and leaves the saturation threshold and torque limit unchanged.
+Disarmed tuning can adjust one setting per Apply. Each arrow press changes
+the draft by the displayed increment. Several presses can be applied together
+as one value within the parameter's range. Each Apply uses the same idle
+checks and fresh session as a gain edit. Speed trip
+also scales full-stick speed and the runaway threshold.
+The same path supports tilt, pitch/roll rate, upright dwell, saturation
+time, divergence time, Hold gain and lean dead zone. Timing edits are
+integer milliseconds. ODRV_BAL_DZ is the half-width in radians around
+trim plus any active CG correction. It defaults to zero. The proportional
+term uses only excess angle beyond this band. Rate damping, measured
+wheel feedback, upright qualification and raw tilt trips remain active.
 Parameter changes cannot switch an existing mode. Recheck the session
 after a fault. The HIL receiver accepts simulation data only while the
 driver grants a nonzero generation. New sessions and gaps over 100 ms
@@ -281,6 +305,17 @@ USB feeds can prevent watchdog expiry. The watchdog timeout starts at
 the last feed, not at the original failure. Retain the physical cutoff.
 
 ## Operator recovery (one dual-axis ODrive)
+
+During guarded hardware startup, passive wheel rotation does not block a
+watchdog-only clear. Both axes must report idle with fresh feedback and
+finite velocities. A stale encoder or heartbeat before a clear pauses
+recovery. Fresh samples and new confirmed health queries from both nodes
+are required before another operator request. There is no automatic clear
+or retry. Isolation, non-watchdog errors and failed clear confirmation
+remain blocking. Balance fault recovery, tuning and arming retain their
+own motion checks.
+
+The following separate procedure covers the explicit recovery session.
 
 Isolate motion and resolve the original fault before clearing. Check the
 physical configuration first. Both nodes must belong to the same board.
